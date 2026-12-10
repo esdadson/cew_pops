@@ -41,7 +41,7 @@ vignettes/*.pdf
 .env
 
 # pkgdown site
-docs/
+# docs/  (pkgdown output; not used here, docs/ holds design notes)
 
 # translation temp files
 po/*~
@@ -53,3 +53,14 @@ rsconnect/
 src/*.o
 src/*.so
 src/*.dll
+
+# Local research-storage paths and data (never commit)
+# config/paths.R holds shared lab paths only (no secrets), so it is committed
+*.tif
+*.tiff
+*.nc
+data/
+test_output/
+
+# macOS
+.DS_Store
