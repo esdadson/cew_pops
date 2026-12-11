@@ -12,7 +12,7 @@
 
 suppressPackageStartupMessages({ library(terra) })
 source("config/paths.R")
-source("R/fn_grid.R")
+source("R/fn_grid.R"); source("R/fn_hosts.R")
 
 # Usage:  Rscript scripts/01_prep_hosts.R          all years, full domain
 #         Rscript scripts/01_prep_hosts.R test     one year, 60 km box near Raleigh, temp folder
@@ -26,27 +26,7 @@ if ("test" %in% args) {
 }
 terraOptions(memfrac = 0.6, progress = 0)
 
-# CDL codes (checked against the 2023 CDL attribute table). Double crops count
-# toward both crops (e.g. 241 Corn/Soybeans is corn and soybean).
-host_groups <- list(
-  corn    = c(1, 12, 13, 225, 226, 228, 237, 241),
-  cotton  = c(2, 232, 238, 239),
-  sorghum = c(4, 234, 235, 236),
-  soybean = c(5, 26, 239, 240, 241, 254),
-  peanut  = c(10),
-  tomato  = c(54)
-)
-host_groups$all_hosts <- sort(unique(unlist(host_groups)))
-
-# Cells with less than min_cover_pct host cover count as non-host (0). Rounding
-# every trace of host up to 1 % roughly doubled corn area in a test window,
-# because scattered single CDL pixels (often misclassified) were inflated.
-min_cover_pct <- 0.5
-to_percent_host <- function(frac) {
-  # frac: share of the cell covered (0-1) -> integer percent, 0 below min_cover_pct
-  pct <- frac * 100
-  ifel(pct < min_cover_pct, 0, ifel(pct < 1, 1, round(pct)))
-}
+min_cover_pct <- 0.5   # cells with less host cover count as non-host (R/fn_hosts.R)
 
 dir.create(paths$host, recursive = TRUE, showWarnings = FALSE)
 tmpl <- rast(paths$template)
@@ -65,21 +45,8 @@ writeRaster(tp, file.path(paths$host, "total_populations.tif"), datatype = "INT1
 for (yr in years) {
   f_cdl <- file.path(paths$cdl_dir, sprintf("%d_30m_cdls", yr), sprintf("%d_30m_cdls.tif", yr))
   if (!file.exists(f_cdl)) { message("missing CDL for ", yr); next }
-  cdl <- rast(f_cdl)
-  # crop the CDL to the domain (in the CDL's Albers projection) before any work
-  dom_albers <- project(as.polygons(ext(tmpl), crs = crs(tmpl)), crs(cdl))
-  cdl <- crop(cdl, if (is.null(test_window)) dom_albers else ext(test_window))
-  valid <- cdl != 0   # 0 = CDL background (outside CONUS)
-
-  out <- lapply(names(host_groups), function(g) {
-    is_host <- ifel(valid, cdl %in% host_groups[[g]], NA)
-    # 30 m -> 300 m mean (share of host), then area-weighted average onto the 1 km grid
-    f300 <- aggregate(is_host, fact = 10, fun = "mean", na.rm = TRUE)
-    f1k  <- project(f300, tmpl, method = "average")
-    f1k  <- ifel(is.na(f1k), 0, f1k)
-    mask(to_percent_host(f1k), tmpl)
-  })
-  hosts <- rast(out); names(hosts) <- names(host_groups)
+  # the test window is given in the CDL's Albers projection; tmpl is already cropped to it
+  hosts <- make_host_rasters(f_cdl, tmpl, CEW_HOST_GROUPS, min_cover_pct)
   f <- file.path(paths$host, sprintf("host_%d.tif", yr))
   writeRaster(hosts, f, datatype = "INT1U", NAflag = 255,
               gdal = c("COMPRESS=DEFLATE", "TILED=YES"), overwrite = TRUE)

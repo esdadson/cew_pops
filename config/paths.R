@@ -1,8 +1,22 @@
 # Data locations for the CEW PoPS project.
-# Works on the Mac (network drives mounted under /Volumes) and on Hazel
-# (/rs1/researchers/... mounted directly). Raw data never go into the repo.
+# Works on the Mac (network drives mounted under /Volumes), the Windows remote
+# desktop (cmjone25 share mapped to Z:) and Hazel (/rs1/researchers/... mounted
+# directly). Raw data never go into the repo.
 
-if (dir.exists("/Volumes/rs1")) {
+if (.Platform$OS.type == "windows") {
+  # Network shares are mapped to Z:. The first candidate holding the expected
+  # folder is used; set CEW_CMJ / CEW_RS1 to override.
+  pick <- function(env, candidates, must_have) {
+    if (nzchar(Sys.getenv(env))) return(Sys.getenv(env))
+    hit <- candidates[dir.exists(file.path(candidates, must_have))]
+    if (!length(hit)) stop("Can't find ", must_have, " under ", paste(candidates, collapse = ", "),
+                           "; set ", env, " to the right folder.")
+    hit[1]
+  }
+  cmj <- pick("CEW_CMJ", c("Z:", "Z:/cmjone25"), "Data/Original/pest-occurrence")
+  rs1 <- pick("CEW_RS1", c("Z:/researchers/c/cmjone25", "Z:/rs1/researchers/c/cmjone25",
+                           "Z:/c/cmjone25", "Z:/cmjone25", "Z:"), "Data/Original/Daymet")
+} else if (dir.exists("/Volumes/rs1")) {
   rs1  <- "/Volumes/rs1/researchers/c/cmjone25"
   cmj  <- "/Volumes/cmjone25"
 } else {

@@ -1,0 +1,257 @@
+# Small-area end-to-end test of the yearly calibrate -> forecast/validate scheme.
+#
+# Builds every PoPS input for a 300 km box, calibrates on one year with a small
+# ABC, forecasts the next year with the posterior, and reports how the forecast
+# does at southern-zone vs non-southern trap cells.
+#
+# Default box: North Carolina-Virginia border, centred at 36.60 N, 77.41 W. It
+# has the best mix of southern and non-southern trap cells in the data:
+#   2013: 22 southern + 9 non-southern trap cells; 2014: 20 + 9;
+#   5 southern trap cells with fall-2012 catches to seed the 2013 start.
+#
+# Everything is written to pops_test/small_area/ in the corn_earworm output folder
+# on the research drive (or to $CEW_TEST_DIR if set); nothing else there is
+# changed. Inputs already built are reused. Don't point it at a folder synced by
+# iCloud (e.g. ~/Desktop with Desktop & Documents sync on): rpops re-reads the
+# trap raster on every calibration run, and reads there failed intermittently
+# ("[mask] cannot read from ...") after 70-150 runs.
+#
+# Usage: Rscript scripts/test_small_area.R              inputs + calibration + validation
+#        Rscript scripts/test_small_area.R inputs       inputs only
+
+suppressPackageStartupMessages({ library(terra); library(data.table); library(ncdf4) })
+source("config/paths.R"); source("config/pops_settings.R")
+source("R/fn_grid.R"); source("R/fn_hosts.R"); source("R/fn_temperature_coefficient.R")
+source("R/fn_pops_inputs.R"); source("R/fn_pops_config.R"); source("R/fn_pops_outputs.R")
+terraOptions(progress = 0)
+
+test <- list(
+  center_lonlat = c(-77.41, 36.60),
+  half_width_m  = 150000,
+  seed_year = 2012, cal_year = 2013, val_year = 2014,
+  # small ABC and ensemble: this checks that everything runs, it is not a real calibration
+  generation_size = 20, number_of_generations = 3,
+  validation_iterations = 20, number_of_cores = 6
+)
+args <- commandArgs(trailingOnly = TRUE)
+inputs_only <- "inputs" %in% args
+
+s <- pops_settings
+s$cal_years <- test$cal_year
+s[c("generation_size", "number_of_generations", "validation_iterations", "number_of_cores")] <-
+  test[c("generation_size", "number_of_generations", "validation_iterations", "number_of_cores")]
+s$keep_ensembles <- FALSE; s$keep_raw_runs <- FALSE
+
+root <- normalizePath(Sys.getenv("CEW_TEST_DIR", file.path(paths$out, "pops_test", "small_area")),
+                      mustWork = FALSE)
+d_in <- file.path(root, "pops_inputs")
+d <- list(occ = file.path(d_in, "occurrence"), host = file.path(d_in, "host"),
+          coef = file.path(d_in, "coefficient"), inf = file.path(d_in, "infected"),
+          cal = file.path(root, "pops_outputs", "calibration", test$cal_year),
+          val = file.path(root, "pops_outputs", "validation",
+                          sprintf("%d_to_%d", test$cal_year, test$val_year)))
+invisible(lapply(d, dir.create, recursive = TRUE, showWarnings = FALSE))
+years <- test$seed_year:test$val_year
+sim_years <- c(test$cal_year, test$val_year)
+t0 <- Sys.time()
+elapsed <- function() sprintf("[%4.1f min]", as.numeric(difftime(Sys.time(), t0, units = "mins")))
+
+# ---- 1. grid ------------------------------------------------------------------
+f_tmpl <- file.path(d_in, "template.tif")
+if (!file.exists(f_tmpl)) {
+  full <- rast(paths$template)
+  ctr <- project(matrix(test$center_lonlat, 1), "EPSG:4326", crs(full))
+  h <- test$half_width_m
+  writeRaster(crop(full, ext(ctr[1] - h, ctr[1] + h, ctr[2] - h, ctr[2] + h), snap = "out"),
+              f_tmpl, datatype = "INT1U", NAflag = 255, gdal = "COMPRESS=DEFLATE")
+}
+tmpl <- rast(f_tmpl)
+message(elapsed(), " grid: ", nrow(tmpl), " x ", ncol(tmpl), " cells, ",
+        global(tmpl, "notNA")[[1]], " in the domain")
+
+# ---- 2. trap occurrence (crop of the full-domain rasters) -----------------------
+for (yr in years) {
+  f <- file.path(d$occ, sprintf("cew_%d.tif", yr))
+  if (file.exists(f)) next
+  occ <- mask(crop(rast(file.path(paths$occurrence, sprintf("cew_%d.tif", yr))), tmpl), tmpl)
+  writeRaster(occ, f, datatype = "INT1U", NAflag = 255, gdal = "COMPRESS=DEFLATE")
+}
+
+# ---- 3. hosts ------------------------------------------------------------------
+f_tp <- file.path(d$host, "total_populations.tif")
+if (!file.exists(f_tp)) writeRaster(tmpl * 100, f_tp, datatype = "INT1U", NAflag = 255,
+                                    gdal = "COMPRESS=DEFLATE")
+for (yr in sim_years) {
+  f <- file.path(d$host, sprintf("all_hosts_%d.tif", yr))
+  if (file.exists(f)) next
+  cdl <- file.path(paths$cdl_dir, sprintf("%d_30m_cdls", yr), sprintf("%d_30m_cdls.tif", yr))
+  hosts <- make_host_rasters(cdl, tmpl)
+  writeRaster(hosts, file.path(d$host, sprintf("host_%d.tif", yr)), datatype = "INT1U",
+              NAflag = 255, gdal = "COMPRESS=DEFLATE", overwrite = TRUE)
+  writeRaster(hosts[["all_hosts"]], f, datatype = "INT1U", NAflag = 255,
+              gdal = "COMPRESS=DEFLATE", overwrite = TRUE)
+  message(elapsed(), " hosts ", yr, ": mean cover ",
+          round(global(hosts, "mean", na.rm = TRUE)[[1]], 2)[names(hosts) == "all_hosts"], " %")
+}
+host_file <- function(yr) file.path(d$host, sprintf("all_hosts_%d.tif",
+                                                    sim_years[which.min(abs(sim_years - yr))]))
+
+# ---- 4. temperature coefficient from Daymet (window read from the NetCDF) -------
+read_daymet_window <- function(var, yr, tmpl) {
+  nc <- nc_open(file.path(paths$daymet, var, sprintf("daymet_v4_daily_na_%s_%d.nc", var, yr)))
+  on.exit(nc_close(nc))
+  x <- ncvar_get(nc, "x"); y <- ncvar_get(nc, "y")
+  e <- ext(tmpl)
+  ix <- which(x > e$xmin & x < e$xmax); iy <- which(y > e$ymin & y < e$ymax)
+  stopifnot(length(ix) == ncol(tmpl), length(iy) == nrow(tmpl), all(diff(y[iy]) < 0))
+  a <- ncvar_get(nc, var, start = c(min(ix), min(iy), 1), count = c(length(ix), length(iy), -1))
+  r <- rast(aperm(a, c(2, 1, 3)))           # [x, y, day] -> rows (north first), cols, layers
+  ext(r) <- e; crs(r) <- crs(tmpl)
+  r
+}
+for (yr in sim_years) {
+  f <- file.path(d$coef, sprintf("temp_coef_%d.tif", yr))
+  if (file.exists(f)) next
+  tmin <- read_daymet_window("tmin", yr, tmpl)
+  tmax <- read_daymet_window("tmax", yr, tmpl)
+  # Daymet has 365 days every year (31 Dec is dropped in leap years)
+  dates <- as.Date(sprintf("%d-01-01", yr)) + 0:(nlyr(tmin) - 1)
+  coef <- temperature_coefficient_raster(tmin, tmax, dates, week = pops_week(dates))
+  coef <- mask(coef, tmpl)
+  names(coef) <- sprintf("week_%02d", 1:52)
+  writeRaster(coef, f, datatype = "FLT4S", gdal = "COMPRESS=DEFLATE", overwrite = TRUE)
+  wk <- global(coef, "mean", na.rm = TRUE)[[1]]
+  message(elapsed(), " temp coef ", yr, ": ", nlyr(coef), " weeks, peak weekly mean ",
+          round(max(wk), 2), " (week ", which.max(wk), ")")
+}
+
+# ---- 5. infected and starting rasters -------------------------------------------
+n_obs <- data.frame()
+for (yr in years) {
+  f <- file.path(d$inf, sprintf("infected_%d.tif", yr))
+  occ <- rast(file.path(d$occ, sprintf("cew_%d.tif", yr)))
+  host <- rast(host_file(yr))
+  if (!file.exists(f)) {
+    inf <- infected_from_occurrence(occ, host)
+    write_weekly_stack(function(i) inf[[i]], 52, names(occ), f)
+  }
+  inf <- rast(f)
+  n_obs <- rbind(n_obs, data.frame(
+    year = yr, observed_cell_weeks = n_observations(inf),
+    infested_cell_weeks = sum(global(inf > 0, "sum", na.rm = TRUE)[[1]], na.rm = TRUE),
+    lost_catches = sum(global(occ > 0 & inf == 0, "sum", na.rm = TRUE)[[1]], na.rm = TRUE)))
+}
+write.csv(n_obs, file.path(d$inf, "n_observations.csv"), row.names = FALSE)
+print(n_obs)
+start_file <- function(yr) file.path(d$inf, sprintf("start_%d_previous_fall.tif", yr))
+for (yr in sim_years) {
+  src <- zone_source_cells(paths$traps, tmpl, s$start_zones, years = yr - 1)
+  st <- starting_infection(rast(file.path(d$inf, sprintf("infected_%d.tif", yr - 1))),
+                           s$start_weeks_fall, tmpl, NULL, src)
+  writeRaster(st, start_file(yr), datatype = "INT1U", NAflag = 255,
+              gdal = "COMPRESS=DEFLATE", overwrite = TRUE)
+  message("start ", yr, ": ", global(st > 0, "sum", na.rm = TRUE)[[1]], " cells, ",
+          global(st, "sum", na.rm = TRUE)[[1]], " infested host units")
+}
+tables <- write_host_tables(d_in)
+input_files <- function(yr) list(
+  start = start_file(yr), host = host_file(yr), total_pop = f_tp,
+  temp_coef = file.path(d$coef, sprintf("temp_coef_%d.tif", yr)), mask = f_tmpl,
+  infected = file.path(d$inf, sprintf("infected_%d.tif", yr)),
+  pest_host = tables[["pest_host"]], competency = tables[["competency"]])
+message(elapsed(), " inputs done")
+if (inputs_only) quit(save = "no")
+
+suppressPackageStartupMessages(library(PoPS))
+source("R/fn_rpops_patches.R"); patch_rpops_calibration()
+
+# ---- 6. calibrate cal_year (uninformative prior) --------------------------------
+res_file <- file.path(d$cal, "calibration_result.rds")
+if (!file.exists(res_file)) {
+  prior <- write_param_files(s$initial_means, NULL, d$cal, "prior")
+  f <- input_files(test$cal_year)
+  f$prior_means <- prior[["means"]]; f$prior_cov <- prior[["cov"]]
+  cfg <- pops_config(test$cal_year, "calibrate", f, d$cal, root, s,
+                     n_obs = n_obs$observed_cell_weeks[n_obs$year == test$cal_year])
+  config <- configuration(write_pops_yaml(cfg, file.path(d$cal, "config_calibrate.yaml")))
+  if (!is.null(config$failure)) stop("calibration config: ", config$failure)
+  config$keep_proposed_parameters <- TRUE   # see R/fn_rpops_patches.R
+  rds <- file.path(d$cal, "config.rds"); saveRDS(config, rds)
+  message(elapsed(), " calibrating ", test$cal_year, " (ABC ", s$generation_size, " x ",
+          s$number_of_generations, ")")
+  res <- calibrate(rds)
+  if (is.character(res)) stop("calibration: ", res)
+  names(res$posterior_means) <- PARAM_NAMES
+  saveRDS(res, res_file)
+}
+res <- readRDS(res_file)
+message(elapsed(), " posterior means:")
+print(round(res$posterior_means, 4))
+
+# ---- 7. forecast and validate val_year ------------------------------------------
+pf <- write_param_files(res$posterior_means, as.matrix(res$posterior_cov_matrix), d$val,
+                         sprintf("params_from_%d", test$cal_year))
+f <- input_files(test$val_year)
+f$param_means <- pf[["means"]]; f$param_cov <- pf[["cov"]]
+cfg <- pops_config(test$val_year, "validate", f, d$val, root, s)
+config <- configuration(write_pops_yaml(cfg, file.path(d$val, "config_validate.yaml")))
+if (!is.null(config$failure)) stop("validation config: ", config$failure)
+rds <- file.path(d$val, "config.rds"); saveRDS(config, rds)
+message(elapsed(), " forecasting ", test$val_year, " (", s$validation_iterations, " runs)")
+pops_simulate(rds)
+fc <- summarise_weekly_runs(config$output_path, d$val, test$val_year, rast(f$host), tmpl,
+                            levels = s$forecast_levels, keep_raw = s$keep_raw_runs)
+m <- validate(rds)
+cleanup_ensembles(config$output_path)
+m$week <- seq_len(nrow(m))
+write.csv(m, file.path(d$val, "validation_by_week.csv"), row.names = FALSE)
+message(elapsed(), " validation done")
+
+# ---- 8. forecast skill by overwintering zone ------------------------------------
+# Presence = at least one infested host unit. At each observed trap cell-week:
+# predicted probability from prob_<year>.tif vs observed presence.
+obs  <- rast(f$infected)
+prob <- rast(fc[["prob"]])
+south <- zone_source_cells(paths$traps, tmpl, 2, years = test$val_year)
+other <- setdiff(zone_source_cells(paths$traps, tmpl, 0:1, years = test$val_year), south)
+mcc <- function(tp, tn, fp, fn) {
+  den <- sqrt((tp + fp) * (tp + fn) * (tn + fp) * (tn + fn))
+  if (den == 0) NA_real_ else (tp * tn - fp * fn) / den
+}
+zone_rows <- rbindlist(lapply(1:52, function(j) {
+  o <- values(obs[[j]])[, 1]; p <- values(prob[[j]])[, 1] / 100
+  rbindlist(lapply(list(southern = south, non_southern = other), function(cl) {
+    cl <- cl[!is.na(o[cl])]
+    if (!length(cl)) return(NULL)
+    y <- o[cl] > 0; pr <- p[cl]; yhat <- pr >= 0.5
+    data.table(n = length(cl), observed = sum(y), mean_prob = mean(pr),
+               brier = mean((pr - y)^2), tp = sum(y & yhat), tn = sum(!y & !yhat),
+               fp = sum(!y & yhat), fn = sum(y & !yhat))
+  }), idcol = "zone")[, week := j]
+}))
+fwrite(zone_rows, file.path(d$val, "validation_by_zone_week.csv"))
+zs <- zone_rows[, .(cell_weeks = sum(n), observed_present = round(mean(observed / n), 2),
+                    mean_prob = round(weighted.mean(mean_prob, n), 2),
+                    brier = round(weighted.mean(brier, n), 3),
+                    brier_climatology = round({ q <- sum(observed) / sum(n); q * (1 - q) }, 3),
+                    accuracy = round((sum(tp) + sum(tn)) / sum(n), 2),
+                    mcc = round(mcc(sum(tp), sum(tn), sum(fp), sum(fn)), 2)), by = zone]
+fwrite(zs, file.path(d$val, "validation_by_zone.csv"))
+message(elapsed(), " forecast skill by zone (", test$val_year, ", presence, prob >= 50 %):")
+print(zs)
+
+# ---- 9. maps -----------------------------------------------------------------
+png(file.path(d$val, sprintf("forecast_maps_%d.png", test$val_year)), width = 1500,
+    height = 1000, res = 130)
+op <- par(mfrow = c(2, 3), mar = c(1, 1, 2.5, 4))
+xy <- xyFromCell(tmpl, c(south, other))
+for (j in c(18, 22, 26, 30, 34, 38)) {
+  plot(prob[[j]], range = c(0, 100), axes = FALSE, col = hcl.colors(50, "YlOrRd", rev = TRUE),
+       main = sprintf("%d week %d: %% of runs infested", test$val_year, j))
+  o <- values(obs[[j]])[c(south, other), 1]; k <- !is.na(o)
+  points(xy[k, , drop = FALSE], pch = c(rep(24, length(south)), rep(21, length(other)))[k],
+         bg = ifelse(o[k] > 0, "black", "white"), cex = 1.1)
+}
+par(op); dev.off()
+message(elapsed(), " done. Outputs in ", d$val,
+        "\n  maps: triangles = southern traps, circles = non-southern; filled = moths caught")

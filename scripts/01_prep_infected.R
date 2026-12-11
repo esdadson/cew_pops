@@ -29,9 +29,9 @@ for (yr in years) {
   write_weekly_stack(function(i) inf[[i]], 52, names(occ), infected_file(yr))
   n_obs <- rbind(n_obs, data.frame(
     year = yr, observed_cell_weeks = n_observations(inf),
-    infested_cell_weeks = sum(global(inf > 0, "sum", na.rm = TRUE)[[1]]),
+    infested_cell_weeks = sum(global(inf > 0, "sum", na.rm = TRUE)[[1]], na.rm = TRUE),
     # trap cell-weeks with moths caught but 0 infested units (little or no host in the cell)
-    lost_catches = sum(global(occ > 0 & inf == 0, "sum", na.rm = TRUE)[[1]])))
+    lost_catches = sum(global(occ > 0 & inf == 0, "sum", na.rm = TRUE)[[1]], na.rm = TRUE)))
   message(yr, ": ", tail(n_obs$observed_cell_weeks, 1), " observed cell-weeks")
 }
 write.csv(n_obs, file.path(inf_dir, "n_observations.csv"), row.names = FALSE)

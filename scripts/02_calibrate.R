@@ -12,7 +12,8 @@
 
 suppressPackageStartupMessages({ library(PoPS); library(terra) })
 source("config/paths.R"); source("config/pops_settings.R")
-source("R/fn_pops_config.R")
+source("R/fn_pops_config.R"); source("R/fn_rpops_patches.R")
+patch_rpops_calibration()   # rpops 3.0.0 calibrate() ignores its ABC proposals otherwise
 
 s <- pops_settings
 args <- commandArgs(trailingOnly = TRUE)
@@ -64,6 +65,7 @@ for (yr in years) {
   yml <- write_pops_yaml(cfg, file.path(out, sprintf("config_calibrate_%d.yaml", yr)))
   config <- configuration(yml)
   if (!is.null(config$failure)) stop(yr, ": ", config$failure)
+  config$keep_proposed_parameters <- TRUE   # see R/fn_rpops_patches.R
   rds <- file.path(out, "config.rds"); saveRDS(config, rds)
 
   message(sprintf("Calibrating %d (prior: %s, prior n = %s)", yr,

@@ -3,7 +3,7 @@
 # rpops 3 workflow:
 #   calibration: configuration(yaml) -> saveRDS -> calibrate(rds)
 #   validation:  configuration(yaml) -> saveRDS -> pops_simulate(rds)
-#                -> create_summary_stats_and_stacks(rds) -> validate(rds)
+#                -> summarise_weekly_runs() (R/fn_pops_outputs.R) -> validate(rds)
 # Field names follow rpops inst/extdata/configs_calibration/ts1_config_t1.yaml.
 # All input files are given relative to `input_path` (= paths$out).
 # rpops pastes output_path and file names without a separator, so output_path
@@ -70,7 +70,10 @@ pops_config <- function(year, role = c("calibrate", "validate"), files, out_dir,
     total_populations_file = rel(files$total_pop, root),
     use_host_uncertainty = FALSE,
     start_date = format(start),
-    end_date = format(start + 7 * 52 - 1),     # 52 weekly steps -> matches 52 reference layers
+    # rpops counts weekly steps as floor((end - start) / 7): start + 364 days gives
+    # exactly 52 steps and 52 outputs, matching the 52 reference layers (start +
+    # 363, i.e. 30 Dec, gives only 51; checked with rpops 3.0.0)
+    end_date = format(start + 7 * 52),
     time_step = "week",
     model_type = s$model_type,
     season_month_start = 1, season_month_end = 12,

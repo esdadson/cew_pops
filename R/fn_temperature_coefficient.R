@@ -43,9 +43,10 @@ degree_days <- function(tmin, tmax, t_low = CEW_T_LOW, t_high = CEW_T_HIGH,
     out <- numeric(length(tmin))
     mean_t <- (tmax + tmin) / 2
     amp <- (tmax - tmin) / 2
-    all_above <- tmin >= thr
+    ok <- !is.na(tmin) & !is.na(tmax)          # NA days (e.g. water cells) stay 0 here,
+    all_above <- ok & tmin >= thr               # then NA in degree_days()
     out[all_above] <- mean_t[all_above] - thr
-    part <- !all_above & tmax > thr
+    part <- ok & !all_above & tmax > thr
     if (any(part)) {
       a <- amp[part]
       m <- mean_t[part]
@@ -82,16 +83,20 @@ temperature_coefficient <- function(dd, step, t_low = CEW_T_LOW,
 #' @return SpatRaster with one layer per week, named by the week's start date.
 temperature_coefficient_raster <- function(tmin, tmax, dates, week_start = min(dates),
                                            t_low = CEW_T_LOW, t_high = CEW_T_HIGH,
-                                           method = "sine", cutoff = "intermediate") {
+                                           method = "sine", cutoff = "intermediate",
+                                           week = NULL) {
   stopifnot(requireNamespace("terra", quietly = TRUE),
             terra::nlyr(tmin) == length(dates), terra::nlyr(tmax) == length(dates))
   dd <- terra::lapp(terra::sds(tmin, tmax),
                     fun = function(a, b) degree_days(a, b, t_low, t_high, method, cutoff))
-  week <- as.integer(floor(as.numeric(dates - as.Date(week_start)) / 7))
+  # `week`: optional step index per day (e.g. pops_week(dates), which folds the
+  # last 1-2 days of the year into week 52 to match the 52 trap layers)
+  if (is.null(week)) week <- as.integer(floor(as.numeric(dates - as.Date(week_start)) / 7))
+  stopifnot(length(week) == length(dates))
   dd_week <- terra::tapp(dd, index = week, fun = "sum")
   n_days  <- as.numeric(table(week))
   coef <- terra::clamp(dd_week / (n_days * (t_high - t_low)), 0, 1)
-  names(coef) <- format(as.Date(week_start) + 7 * sort(unique(week)))
+  names(coef) <- paste0("step_", sort(unique(week)))
   coef
 }
 
