@@ -36,8 +36,11 @@ write_host_tables <- function(dir) {
   c(pest_host = f_ph, competency = f_ct)
 }
 
-rel <- function(f, root) sub(paste0("^", normalizePath(root, mustWork = FALSE), "/?"), "",
-                             normalizePath(f, mustWork = FALSE))
+rel <- function(f, root) {
+  R <- normalizePath(root, winslash = "/", mustWork = FALSE)
+  F <- normalizePath(f, winslash = "/", mustWork = FALSE)
+  ifelse(startsWith(F, paste0(R, "/")), substring(F, nchar(R) + 2), F)
+}
 
 #' Build the config list for one year
 #'
@@ -55,7 +58,7 @@ pops_config <- function(year, role = c("calibrate", "validate"), files, out_dir,
   start <- as.Date(sprintf("%d-01-01", year))
   cfg <- list(
     input_path = root,
-    output_path = paste0(normalizePath(out_dir, mustWork = FALSE), "/"),
+    output_path = paste0(normalizePath(out_dir, winslash = "/", mustWork = FALSE), "/"),
     starting_infected_files = list(rel(files$start, root)),
     parameter_means_file = rel(if (role == "validate") files$param_means else files$prior_means, root),
     parameter_cov_matrix_file = rel(if (role == "validate") files$param_cov else files$prior_cov, root),

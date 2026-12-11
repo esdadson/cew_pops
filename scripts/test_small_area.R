@@ -43,7 +43,7 @@ s[c("generation_size", "number_of_generations", "validation_iterations", "number
 s$keep_ensembles <- FALSE; s$keep_raw_runs <- FALSE
 
 root <- normalizePath(Sys.getenv("CEW_TEST_DIR", file.path(paths$out, "pops_test", "small_area")),
-                      mustWork = FALSE)
+                      winslash = "/", mustWork = FALSE)
 d_in <- file.path(root, "pops_inputs")
 d <- list(occ = file.path(d_in, "occurrence"), host = file.path(d_in, "host"),
           coef = file.path(d_in, "coefficient"), inf = file.path(d_in, "infected"),
@@ -220,17 +220,19 @@ mcc <- function(tp, tn, fp, fn) {
 }
 zone_rows <- rbindlist(lapply(1:52, function(j) {
   o <- values(obs[[j]])[, 1]; p <- values(prob[[j]])[, 1] / 100
-  rbindlist(lapply(list(southern = south, non_southern = other), function(cl) {
+  r <- rbindlist(lapply(list(southern = south, non_southern = other), function(cl) {
     cl <- cl[!is.na(o[cl])]
     if (!length(cl)) return(NULL)
     y <- o[cl] > 0; pr <- p[cl]; yhat <- pr >= 0.5
     data.table(n = length(cl), observed = sum(y), mean_prob = mean(pr),
                brier = mean((pr - y)^2), tp = sum(y & yhat), tn = sum(!y & !yhat),
                fp = sum(!y & yhat), fn = sum(y & !yhat))
-  }), idcol = "zone")[, week := j]
+  }), idcol = "zone")
+  if (!nrow(r)) return(NULL)
+  r[, week := j]
 }))
 fwrite(zone_rows, file.path(d$val, "validation_by_zone_week.csv"))
-zs <- zone_rows[, .(cell_weeks = sum(n), observed_present = round(mean(observed / n), 2),
+zs <- zone_rows[, .(cell_weeks = sum(n), observed_present = round(sum(observed) / sum(n), 2),
                     mean_prob = round(weighted.mean(mean_prob, n), 2),
                     brier = round(weighted.mean(brier, n), 3),
                     brier_climatology = round({ q <- sum(observed) / sum(n); q * (1 - q) }, 3),
@@ -246,7 +248,7 @@ png(file.path(d$val, sprintf("forecast_maps_%d.png", test$val_year)), width = 15
 op <- par(mfrow = c(2, 3), mar = c(1, 1, 2.5, 4))
 xy <- xyFromCell(tmpl, c(south, other))
 for (j in c(18, 22, 26, 30, 34, 38)) {
-  plot(prob[[j]], range = c(0, 100), axes = FALSE, col = hcl.colors(50, "YlOrRd", rev = TRUE),
+  plot(prob[[j]], type = "continuous", range = c(0, 100), axes = FALSE, col = hcl.colors(50, "YlOrRd", rev = TRUE),
        main = sprintf("%d week %d: %% of runs infested", test$val_year, j))
   o <- values(obs[[j]])[c(south, other), 1]; k <- !is.na(o)
   points(xy[k, , drop = FALSE], pch = c(rep(24, length(south)), rep(21, length(other)))[k],
