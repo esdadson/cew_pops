@@ -8,8 +8,17 @@
 # sampled" and leaves them out of the confusion-matrix metrics.
 
 #' Infested host units from occurrence and host rasters (layer by layer)
-infected_from_occurrence <- function(occ, host) {
+#'
+#' @param min_one if TRUE, a cell-week with moths caught (occurrence > 0) and any
+#'   host keeps at least 1 infested unit. Otherwise round() turns small host x
+#'   small occurrence into 0, i.e. a catch counts as an absence (15-20 % of
+#'   catches in the small-area test).
+infected_from_occurrence <- function(occ, host, min_one = FALSE) {
   out <- round(occ * host / 100)
+  if (min_one) {
+    bump <- occ > 0 & host > 0 & out == 0          # NA where there was no trap
+    out <- out + terra::ifel(is.na(bump), 0, bump)  # NA + 0 stays NA
+  }
   names(out) <- names(occ)
   out
 }

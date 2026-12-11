@@ -25,7 +25,7 @@ for (yr in years) {
   # closest available host year (CDL starts in 2008, so 2007 uses 2008)
   hy <- host_years[which.min(abs(host_years - yr))]
   host <- rast(file.path(paths$host, sprintf("all_hosts_%d.tif", hy)))
-  inf  <- infected_from_occurrence(occ, host)
+  inf  <- infected_from_occurrence(occ, host, min_one = s$min_one_infected_if_caught)
   write_weekly_stack(function(i) inf[[i]], 52, names(occ), infected_file(yr))
   n_obs <- rbind(n_obs, data.frame(
     year = yr, observed_cell_weeks = n_observations(inf),

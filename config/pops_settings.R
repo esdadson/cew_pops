@@ -29,6 +29,9 @@ pops_settings <- list(
                                    # 1 = transitional, 0 = northern); NULL = all traps.
                                    # The southern range is the source for the rest.
                                    # Replace with a gridded zone/survival map later.
+  # a trap cell-week with moths caught and any host keeps >= 1 infested unit
+  # (round(host * occurrence / 100) otherwise drops 15-20 % of catches)
+  min_one_infected_if_caught = TRUE,
   start_max_lat = NULL,            # optional latitude cutoff (old default 40); superseded
                                    # by start_zones.
 

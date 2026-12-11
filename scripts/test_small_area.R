@@ -1,23 +1,29 @@
-# Small-area end-to-end test of the yearly calibrate -> forecast/validate scheme.
+# End-to-end test of the yearly calibrate -> forecast/validate scheme on a test area.
 #
-# Builds every PoPS input for a 300 km box, calibrates on one year with a small
+# Builds every PoPS input for the test area, calibrates on one year with a small
 # ABC, forecasts the next year with the posterior, and reports how the forecast
 # does at southern-zone vs non-southern trap cells.
 #
-# Default box: North Carolina-Virginia border, centred at 36.60 N, 77.41 W. It
-# has the best mix of southern and non-southern trap cells in the data:
-#   2013: 22 southern + 9 non-southern trap cells; 2014: 20 + 9;
-#   5 southern trap cells with fall-2012 catches to seed the 2013 start.
+# Presets (choose with the first argument or $CEW_TEST_PRESET; default "small"):
+#   small    300 km box on the North Carolina-Virginia border (36.60 N, 77.41 W),
+#            1 km grid; calibrate 2013, forecast 2014. 22 southern + 9 non-southern
+#            trap cells; 4 southern start cells, no dispersal direction.
+#   east5km  whole model domain (eastern US east of 100 W) on a 5 km grid;
+#            calibrate 2008, forecast 2009. The 2008 start is the fall-2007 catches
+#            at ~50 southern-zone trap cells; both dispersal kernels point north and
+#            their kappas are calibrated. Inputs are aggregated from 1 km (traps:
+#            mean occurrence of trap cells; Daymet: daily temps averaged to 5 km
+#            before degree days; hosts: CDL straight to 5 km cover).
 #
-# Everything is written to pops_test/small_area/ in the corn_earworm output folder
-# on the research drive (or to $CEW_TEST_DIR if set); nothing else there is
+# Everything is written to pops_test/<preset folder>/ in the corn_earworm output
+# folder on the research drive (or to $CEW_TEST_DIR if set); nothing else there is
 # changed. Inputs already built are reused. Don't point it at a folder synced by
 # iCloud (e.g. ~/Desktop with Desktop & Documents sync on): rpops re-reads the
 # trap raster on every calibration run, and reads there failed intermittently
 # ("[mask] cannot read from ...") after 70-150 runs.
 #
-# Usage: Rscript scripts/test_small_area.R              inputs + calibration + validation
-#        Rscript scripts/test_small_area.R inputs       inputs only
+# Usage: Rscript scripts/test_small_area.R [small|east5km] [inputs]
+#        "inputs" builds the inputs only.
 
 suppressPackageStartupMessages({ library(terra); library(data.table); library(ncdf4) })
 source("config/paths.R"); source("config/pops_settings.R")
@@ -25,24 +31,42 @@ source("R/fn_grid.R"); source("R/fn_hosts.R"); source("R/fn_temperature_coeffici
 source("R/fn_pops_inputs.R"); source("R/fn_pops_config.R"); source("R/fn_pops_outputs.R")
 terraOptions(progress = 0)
 
-test <- list(
-  center_lonlat = c(-77.41, 36.60),
-  half_width_m  = 150000,
-  seed_year = 2012, cal_year = 2013, val_year = 2014,
-  # small ABC and ensemble: this checks that everything runs, it is not a real calibration
-  generation_size = 20, number_of_generations = 3,
-  validation_iterations = 20, number_of_cores = 6
+presets <- list(
+  small = list(
+    folder = "small_area", agg = 1,
+    center_lonlat = c(-77.41, 36.60), half_width_m = 150000,
+    seed_year = 2012, cal_year = 2013, val_year = 2014,
+    natural_dir = "NONE", anthropogenic_dir = "NONE", estimate_kappa = FALSE,
+    host_groups = names(CEW_HOST_GROUPS),
+    # small ABC and ensemble: this checks that everything runs, it is not a real calibration
+    generation_size = 20, number_of_generations = 3,
+    validation_iterations = 20, number_of_cores = 6),
+  east5km = list(
+    folder = "east_5km", agg = 5,
+    center_lonlat = NULL, half_width_m = NULL,          # whole model domain
+    seed_year = 2007, cal_year = 2008, val_year = 2009,
+    natural_dir = "N", anthropogenic_dir = "N", estimate_kappa = TRUE,
+    host_groups = "all_hosts",                          # the only layer PoPS reads
+    generation_size = 20, number_of_generations = 3,
+    validation_iterations = 20, number_of_cores = 12)
 )
 args <- commandArgs(trailingOnly = TRUE)
 inputs_only <- "inputs" %in% args
+preset <- intersect(args, names(presets))
+preset <- if (length(preset)) preset[1] else Sys.getenv("CEW_TEST_PRESET", "small")
+test <- presets[[preset]]
+if (is.null(test)) stop("unknown preset ", preset, "; use one of ", paste(names(presets), collapse = ", "))
 
 s <- pops_settings
 s$cal_years <- test$cal_year
-s[c("generation_size", "number_of_generations", "validation_iterations", "number_of_cores")] <-
-  test[c("generation_size", "number_of_generations", "validation_iterations", "number_of_cores")]
+s[c("generation_size", "number_of_generations", "validation_iterations", "number_of_cores",
+    "natural_dir", "anthropogenic_dir")] <-
+  test[c("generation_size", "number_of_generations", "validation_iterations", "number_of_cores",
+         "natural_dir", "anthropogenic_dir")]
+if (test$estimate_kappa) s$params_to_estimate[5:6] <- TRUE   # natural, anthropogenic kappa
 s$keep_ensembles <- FALSE; s$keep_raw_runs <- FALSE
 
-root <- normalizePath(Sys.getenv("CEW_TEST_DIR", file.path(paths$out, "pops_test", "small_area")),
+root <- normalizePath(Sys.getenv("CEW_TEST_DIR", file.path(paths$out, "pops_test", test$folder)),
                       winslash = "/", mustWork = FALSE)
 d_in <- file.path(root, "pops_inputs")
 d <- list(occ = file.path(d_in, "occurrence"), host = file.path(d_in, "host"),
@@ -54,27 +78,39 @@ invisible(lapply(d, dir.create, recursive = TRUE, showWarnings = FALSE))
 years <- test$seed_year:test$val_year
 sim_years <- c(test$cal_year, test$val_year)
 t0 <- Sys.time()
+message("preset ", preset, ": ", test$agg, " km grid, calibrate ", test$cal_year, ", forecast ",
+        test$val_year, ", direction ", test$natural_dir, "/", test$anthropogenic_dir)
 elapsed <- function() sprintf("[%4.1f min]", as.numeric(difftime(Sys.time(), t0, units = "mins")))
 
 # ---- 1. grid ------------------------------------------------------------------
-f_tmpl <- file.path(d_in, "template.tif")
-if (!file.exists(f_tmpl)) {
-  full <- rast(paths$template)
+# t1k: the 1 km cells covering the test area; tmpl: the model grid (t1k aggregated
+# by `agg`; a coarse cell is in the domain if any of its 1 km cells is)
+full <- rast(paths$template)
+t1k <- if (is.null(test$center_lonlat)) full else {
   ctr <- project(matrix(test$center_lonlat, 1), "EPSG:4326", crs(full))
   h <- test$half_width_m
-  writeRaster(crop(full, ext(ctr[1] - h, ctr[1] + h, ctr[2] - h, ctr[2] + h), snap = "out"),
-              f_tmpl, datatype = "INT1U", NAflag = 255, gdal = "COMPRESS=DEFLATE")
+  crop(full, ext(ctr[1] - h, ctr[1] + h, ctr[2] - h, ctr[2] + h), snap = "out")
 }
+to_grid <- function(r, fun = "mean") {          # 1 km layer(s) -> model grid
+  if (test$agg > 1) aggregate(r, test$agg, fun = fun, na.rm = TRUE) else r
+}
+f_tmpl <- file.path(d_in, "template.tif")
+if (!file.exists(f_tmpl))
+  writeRaster(to_grid(t1k, "max"), f_tmpl, datatype = "INT1U", NAflag = 255,
+              gdal = "COMPRESS=DEFLATE")
 tmpl <- rast(f_tmpl)
-message(elapsed(), " grid: ", nrow(tmpl), " x ", ncol(tmpl), " cells, ",
+message(elapsed(), " grid: ", nrow(tmpl), " x ", ncol(tmpl), " cells of ", test$agg, " km, ",
         global(tmpl, "notNA")[[1]], " in the domain")
 
 # ---- 2. trap occurrence (crop of the full-domain rasters) -----------------------
 for (yr in years) {
   f <- file.path(d$occ, sprintf("cew_%d.tif", yr))
   if (file.exists(f)) next
-  occ <- mask(crop(rast(file.path(paths$occurrence, sprintf("cew_%d.tif", yr))), tmpl), tmpl)
-  writeRaster(occ, f, datatype = "INT1U", NAflag = 255, gdal = "COMPRESS=DEFLATE")
+  occ <- crop(rast(file.path(paths$occurrence, sprintf("cew_%d.tif", yr))), t1k)
+  # coarse grid: mean occurrence of the trap cells inside each cell (NA if none)
+  occ <- mask(round(to_grid(occ, "mean")), tmpl)
+  writeRaster(occ, f, datatype = "INT1U", NAflag = 255, gdal = "COMPRESS=DEFLATE",
+              overwrite = TRUE)
 }
 
 # ---- 3. hosts ------------------------------------------------------------------
@@ -85,7 +121,7 @@ for (yr in sim_years) {
   f <- file.path(d$host, sprintf("all_hosts_%d.tif", yr))
   if (file.exists(f)) next
   cdl <- file.path(paths$cdl_dir, sprintf("%d_30m_cdls", yr), sprintf("%d_30m_cdls.tif", yr))
-  hosts <- make_host_rasters(cdl, tmpl)
+  hosts <- make_host_rasters(cdl, tmpl, CEW_HOST_GROUPS[test$host_groups])
   writeRaster(hosts, file.path(d$host, sprintf("host_%d.tif", yr)), datatype = "INT1U",
               NAflag = 255, gdal = "COMPRESS=DEFLATE", overwrite = TRUE)
   writeRaster(hosts[["all_hosts"]], f, datatype = "INT1U", NAflag = 255,
@@ -97,23 +133,32 @@ host_file <- function(yr) file.path(d$host, sprintf("all_hosts_%d.tif",
                                                     sim_years[which.min(abs(sim_years - yr))]))
 
 # ---- 4. temperature coefficient from Daymet (window read from the NetCDF) -------
-read_daymet_window <- function(var, yr, tmpl) {
+# Reads the 1 km window covering t1k in batches of days and averages each batch to
+# the model grid, so the whole domain never sits in memory at 1 km. On a coarse
+# grid, degree days are computed from cell-mean temperatures (a small bias from
+# the non-linear thresholds; fine for a test).
+read_daymet_grid <- function(var, yr, batch = 15) {
   nc <- nc_open(file.path(paths$daymet, var, sprintf("daymet_v4_daily_na_%s_%d.nc", var, yr)))
   on.exit(nc_close(nc))
   x <- ncvar_get(nc, "x"); y <- ncvar_get(nc, "y")
-  e <- ext(tmpl)
+  e <- ext(t1k)
   ix <- which(x > e$xmin & x < e$xmax); iy <- which(y > e$ymin & y < e$ymax)
-  stopifnot(length(ix) == ncol(tmpl), length(iy) == nrow(tmpl), all(diff(y[iy]) < 0))
-  a <- ncvar_get(nc, var, start = c(min(ix), min(iy), 1), count = c(length(ix), length(iy), -1))
-  r <- rast(aperm(a, c(2, 1, 3)))           # [x, y, day] -> rows (north first), cols, layers
-  ext(r) <- e; crs(r) <- crs(tmpl)
-  r
+  stopifnot(length(ix) == ncol(t1k), length(iy) == nrow(t1k), all(diff(y[iy]) < 0))
+  n_day <- nc$dim$time$len
+  out <- lapply(split(seq_len(n_day), ceiling(seq_len(n_day) / batch)), function(b) {
+    a <- ncvar_get(nc, var, start = c(min(ix), min(iy), min(b)),
+                   count = c(length(ix), length(iy), length(b)), collapse_degen = FALSE)
+    r <- rast(aperm(a, c(2, 1, 3)))         # [x, y, day] -> rows (north first), cols, layers
+    ext(r) <- e; crs(r) <- crs(t1k)
+    to_grid(r, "mean")
+  })
+  rast(out)
 }
 for (yr in sim_years) {
   f <- file.path(d$coef, sprintf("temp_coef_%d.tif", yr))
   if (file.exists(f)) next
-  tmin <- read_daymet_window("tmin", yr, tmpl)
-  tmax <- read_daymet_window("tmax", yr, tmpl)
+  tmin <- read_daymet_grid("tmin", yr)
+  tmax <- read_daymet_grid("tmax", yr)
   # Daymet has 365 days every year (31 Dec is dropped in leap years)
   dates <- as.Date(sprintf("%d-01-01", yr)) + 0:(nlyr(tmin) - 1)
   coef <- temperature_coefficient_raster(tmin, tmax, dates, week = pops_week(dates))
@@ -132,7 +177,7 @@ for (yr in years) {
   occ <- rast(file.path(d$occ, sprintf("cew_%d.tif", yr)))
   host <- rast(host_file(yr))
   if (!file.exists(f)) {
-    inf <- infected_from_occurrence(occ, host)
+    inf <- infected_from_occurrence(occ, host, min_one = s$min_one_infected_if_caught)
     write_weekly_stack(function(i) inf[[i]], 52, names(occ), f)
   }
   inf <- rast(f)
