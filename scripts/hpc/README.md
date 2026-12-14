@@ -1,0 +1,65 @@
+# Running the PoPS seeding comparison on Hazel
+
+Rule: never run R on a login node. Login nodes are for editing, `git`,
+`module`, installing software and `sbatch`/`squeue`/`seff`/`sacct`; every
+analysis step below runs inside a Slurm job.
+
+Labels: **[laptop]** your computer, **[Hazel]** a login node
+(`ssh <unityID>@login.hpc.ncsu.edu`, then approve the two-factor prompt).
+
+## 1. Push the code [laptop]
+```bash
+git add -A && git commit -m "..." && git push
+```
+
+## 2. Get the code [Hazel]
+```bash
+git clone <repo URL> cew_pops    # first time; afterwards: cd cew_pops && git pull
+cd cew_pops
+```
+
+## 3. One-time R setup [Hazel]
+R and all packages come from a conda environment in your software folder
+(`/usr/local/usrapps/rkmeente/$USER`; set `CEW_APPS` in `~/.bashrc` if your
+group differs). Remove any `~/.Renviron` that sets `R_LIBS`.
+```bash
+module load conda
+mkdir -p /share/rkmeente/$USER/conda/pkgs
+export CONDA_PKGS_DIRS=/share/rkmeente/$USER/conda/pkgs    # downloads off $HOME
+conda env create -f scripts/hpc/cew_pops_env.yml -p /usr/local/usrapps/rkmeente/$USER/cew_pops_env
+bash scripts/hpc/install_pops.sh     # PoPS from GitHub at the tested commit (compiles C++)
+```
+Both run on the login node because compute nodes have no internet; they only
+install software. `install_pops.sh` ends by loading the packages as a check.
+
+## 4. Inputs
+The jobs read the 5 km inputs in
+`/rs1/researchers/c/cmjone25/Data/Raster/USA/pops_casestudies/corn_earworm/pops_test/east_5km/pops_inputs`
+(the same folder as `Z:/...` on Windows). Years FIRST-1 to LAST+1 must exist;
+2007-2011 were built on the laptop with `scripts/test_small_area.R`.
+
+## 5. Submit [Hazel]
+```bash
+bash scripts/hpc/submit_seeding.sh          # prep job, then 3 scenario tasks
+squeue -u $USER                             # PD waiting, R running
+```
+Settings (environment variables, defaults in brackets): `FIRST` [2008], `LAST`
+[2010], `CEW_GENERATION_SIZE` [100], `CEW_GENERATIONS` [5],
+`CEW_VALIDATION_RUNS` [50], `CEW_LATENCY` [2], `CEW_MORTALITY_LAG` [3],
+`CEW_RUN_LABEL` [abc<size>x<gens>_lat<L>_lag<K>].
+Resources are the `#SBATCH` lines in `seeding.slurm` (16 cores, 96 GB, 2 days;
+each rpops worker needs ~4.5 GB on the 5 km grid).
+
+A small first run to measure time and memory:
+```bash
+LAST=2008 CEW_GENERATION_SIZE=20 CEW_GENERATIONS=3 bash scripts/hpc/submit_seeding.sh
+```
+
+## 6. Check [Hazel]
+```bash
+tail -40 logs/cew_seeding_<jobid>_<task>.log
+seff <jobid>_<task>                         # memory and wall time actually used
+sacct -u $USER -S today --format=JobName%20,JobID%16,State,Elapsed,MaxRSS
+```
+Results: `.../pops_test/east_5km/pops_outputs/seeding/<label>/<scenario>/`,
+readable from the laptop under `Z:/`.

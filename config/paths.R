@@ -21,7 +21,7 @@ if (.Platform$OS.type == "windows") {
   cmj  <- "/Volumes/cmjone25"
 } else {
   rs1  <- "/rs1/researchers/c/cmjone25"
-  cmj  <- rs1   # TBD: confirm where the cmjone25 share is mounted on Hazel
+  cmj  <- rs1   # Hazel: all data under /rs1/researchers/c/cmjone25/Data/ (same layout as Z:)
 }
 
 paths <- list(

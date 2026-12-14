@@ -60,7 +60,16 @@ pops_config <- function(year, role = c("calibrate", "validate"), files, out_dir,
                         root, settings, n_obs = 0, prior_n = 0) {
   role <- match.arg(role)
   s <- settings
-  start <- as.Date(sprintf("%d-01-01", year))
+  # optional spring start: s$start_week (PoPS week of the year, weeks start on
+  # 1 Jan) and s$n_weeks. Every weekly input (temperature coefficient, reference
+  # infected raster) must then start at that week too: rpops reads layer 1 as the
+  # start week. From a mid-year start pops-core counts the end date as one more
+  # step, so a run gives n_weeks + 1 outputs (weeks start_week to start_week +
+  # n_weeks) and the weekly inputs need n_weeks + 1 layers (checked with rpops
+  # 3.0.0); from 1 Jan, n_weeks = 52 gives 52.
+  start_week <- s$start_week %||% 1
+  n_weeks <- s$n_weeks %||% (53 - start_week)
+  start <- as.Date(sprintf("%d-01-01", year)) + 7 * (start_week - 1)
   cfg <- list(
     input_path = root,
     output_path = paste0(normalizePath(out_dir, winslash = "/", mustWork = FALSE), "/"),
@@ -81,7 +90,7 @@ pops_config <- function(year, role = c("calibrate", "validate"), files, out_dir,
     # rpops counts weekly steps as floor((end - start) / 7): start + 364 days gives
     # exactly 52 steps and 52 outputs, matching the 52 reference layers (start +
     # 363, i.e. 30 Dec, gives only 51; checked with rpops 3.0.0)
-    end_date = format(start + 7 * 52),
+    end_date = format(start + 7 * n_weeks),
     time_step = "week",
     model_type = s$model_type,
     season_month_start = 1, season_month_end = 12,

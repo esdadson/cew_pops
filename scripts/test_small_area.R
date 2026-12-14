@@ -48,7 +48,17 @@ presets <- list(
     natural_dir = "N", anthropogenic_dir = "N", estimate_kappa = TRUE,
     host_groups = "all_hosts",                          # the only layer PoPS reads
     generation_size = 20, number_of_generations = 3,
-    validation_iterations = 20, number_of_cores = 2)   # 12 workers x ~4.5 GB exhausted 32 GB RAM; 4 hit 95% with ~25 GB used by other apps
+    validation_iterations = 20, number_of_cores = 2),  # 12 workers x ~4.5 GB exhausted 32 GB RAM; 4 hit 95% with ~25 GB used by other apps
+  # same folder and grid as east5km, one year later: run with "inputs" to add the
+  # 2010-2011 inputs used by the rolling runs in scripts/test_seeding.R
+  east5km_2011 = list(
+    folder = "east_5km", agg = 5,
+    center_lonlat = NULL, half_width_m = NULL,
+    seed_year = 2009, cal_year = 2010, val_year = 2011,
+    natural_dir = "N", anthropogenic_dir = "N", estimate_kappa = TRUE,
+    host_groups = "all_hosts",
+    generation_size = 20, number_of_generations = 3,
+    validation_iterations = 20, number_of_cores = 2)
 )
 args <- commandArgs(trailingOnly = TRUE)
 inputs_only <- "inputs" %in% args
@@ -56,6 +66,9 @@ preset <- intersect(args, names(presets))
 preset <- if (length(preset)) preset[1] else Sys.getenv("CEW_TEST_PRESET", "small")
 test <- presets[[preset]]
 if (is.null(test)) stop("unknown preset ", preset, "; use one of ", paste(names(presets), collapse = ", "))
+# Hazel AUP: no analysis on login nodes. On Linux, refuse to run outside a Slurm job.
+if (Sys.info()[["sysname"]] == "Linux" && !nzchar(Sys.getenv("SLURM_JOB_ID")))
+  stop("Run this through sbatch on Hazel, never on a login node (see scripts/hpc/README.md).")
 
 s <- pops_settings
 s$cal_years <- test$cal_year

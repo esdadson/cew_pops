@@ -1,0 +1,40 @@
+# Conda environment for the PoPS jobs on Hazel (scripts/hpc/*.slurm).
+# conda-forge supplies terra and sf built with GDAL/PROJ/GEOS, so nothing
+# compiles against Hazel modules. PoPS (rpops) is not on conda-forge: after
+# creating the environment, install it with scripts/hpc/install_pops.sh (it
+# compiles rpops' C++ with the compilers below).
+# Create on a Hazel LOGIN node (installs software only, runs no analysis):
+#   module load conda
+#   mkdir -p /share/rkmeente/$USER/conda/pkgs
+#   export CONDA_PKGS_DIRS=/share/rkmeente/$USER/conda/pkgs   # download cache off $HOME
+#   conda env create -f scripts/hpc/cew_pops_env.yml -p /usr/local/usrapps/rkmeente/$USER/cew_pops_env
+# Update after editing: conda env update -f scripts/hpc/cew_pops_env.yml -p <same path>
+name: cew_pops_env
+channels:
+  - conda-forge
+dependencies:
+  - r-base=4.4
+  # this project's scripts
+  - r-terra
+  - r-sf
+  - r-spdata
+  - r-data.table
+  - r-ncdf4
+  - r-yaml
+  # PoPS (rpops 3.0.0) imports; any missing here come from CRAN in install_pops.sh
+  - r-rcpp
+  - r-foreach
+  - r-doparallel
+  - r-landscapemetrics
+  - r-lubridate
+  - r-mass
+  - r-truncnorm
+  - r-httr
+  - r-curl
+  - r-xml2
+  - r-digest
+  - r-base64enc
+  # building rpops from GitHub on the login node
+  - r-remotes
+  - compilers
+  - make
