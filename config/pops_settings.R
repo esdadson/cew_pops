@@ -41,8 +41,28 @@ pops_settings <- list(
   initial_means = c(1, 2000, 0.95, 50000, 0, 0),
   params_to_estimate = c(TRUE, TRUE, TRUE, TRUE, FALSE, FALSE),  # kappa on once wind is set
 
+  # Mortality of infested host units (fixed; rpops cannot calibrate it). An
+  # infested unit survives mortality_time_lag weeks, then dies at
+  # mortality_rate per week (pops-core removes the oldest cohort outright, so
+  # a unit lives at most lag + 1/rate weeks). Dead units leave the host pool
+  # for the rest of the year (crop used up / harvested). Without mortality,
+  # infestation only accumulates and over-predicts every autumn. Lag 4 + rate
+  # 0.5 (1/rate must be a whole number) ~ one CEW generation in summer.
+  mortality_rate = 0.5,
+  mortality_time_lag = 4,
+  mortality_frequency = "week",
+
   # calibration (ABC)
   calibration_method = "ABC",
+  # Generation-1 proposal ranges (see patch 3 in R/fn_rpops_patches.R). rpops'
+  # own ranges cap the long-distance scale at 80 km and keep >= 87 % of
+  # dispersal local, too short for a migrant moth. Scales are drawn
+  # log-uniform; NULL keeps rpops' range for that parameter.
+  calibration_ranges = list(
+    reproductive_rate            = c(0.5, 50),    # rpops caps at 8; 2008 posteriors sat at 6-7.6
+    anthropogenic_distance_scale = c(2e4, 1e6),   # 20-1000 km long-distance (wind) kernel
+    percent_natural_dispersal    = c(0.3, 1),     # up to 70 % long-distance
+    natural_distance_scale       = NULL),
   success_metric = "mcc",     # presence/absence at trap cell-weeks; NA cells are skipped by rpops
   generation_size = 1000,
   number_of_generations = 7,

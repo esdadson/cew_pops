@@ -13,7 +13,8 @@
 suppressPackageStartupMessages({ library(PoPS); library(terra) })
 source("config/paths.R"); source("config/pops_settings.R")
 source("R/fn_pops_config.R"); source("R/fn_rpops_patches.R")
-patch_rpops_calibration()   # rpops 3.0.0 calibrate() ignores its ABC proposals otherwise
+patch_rpops_calibration()          # rpops 3.0.0 calibrate() ignores its ABC proposals otherwise
+patch_rpops_calibration_ranges()   # generation-1 ranges from s$calibration_ranges
 
 s <- pops_settings
 args <- commandArgs(trailingOnly = TRUE)
@@ -24,7 +25,7 @@ in_dir  <- file.path(root, "pops_inputs")
 inf_dir <- file.path(in_dir, "infected")
 cal_dir <- function(yr) file.path(paths$pops_out, "calibration", yr)
 n_obs   <- read.csv(file.path(inf_dir, "n_observations.csv"))
-tables  <- write_host_tables(in_dir)
+tables  <- write_host_tables(in_dir, s$mortality_rate, s$mortality_time_lag)
 
 input_files <- function(yr) list(
   start      = file.path(inf_dir, sprintf("start_%d_%s.tif", yr, s$start_method)),
@@ -65,7 +66,9 @@ for (yr in years) {
   yml <- write_pops_yaml(cfg, file.path(out, sprintf("config_calibrate_%d.yaml", yr)))
   config <- configuration(yml)
   if (!is.null(config$failure)) stop(yr, ": ", config$failure)
+  config <- copy_safe_host_pools(config)   # see R/fn_rpops_patches.R (4)
   config$keep_proposed_parameters <- TRUE   # see R/fn_rpops_patches.R
+  config$cew_ranges <- s$calibration_ranges       # see R/fn_rpops_patches.R
   rds <- file.path(out, "config.rds"); saveRDS(config, rds)
 
   message(sprintf("Calibrating %d (prior: %s, prior n = %s)", yr,

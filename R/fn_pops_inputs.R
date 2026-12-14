@@ -34,9 +34,17 @@ infected_from_occurrence <- function(occ, host, min_one = FALSE) {
 #' @return single layer: max infested host units over those weeks, 0 elsewhere
 #'   inside the domain.
 starting_infection <- function(infected, weeks, template, max_lat = NULL,
-                               source_cells = NULL) {
+                               source_cells = NULL, host = NULL) {
   s <- suppressWarnings(terra::app(infected[[weeks]], max, na.rm = TRUE))
   s <- terra::ifel(is.na(s) | !is.finite(s), 0, s)
+  # `host`: host layer of the simulated year. A previous-fall start comes from
+  # last year's host map, so a cell can start with more infested units than it
+  # has hosts this year; pops-core mortality then fails ("Mortality[i] is
+  # higher than current number of total hosts"). Cap the start at the host.
+  if (!is.null(host)) {
+    h <- terra::ifel(is.na(host), 0, host)
+    s <- terra::ifel(s > h, h, s)
+  }
   if (!is.null(source_cells)) {
     cl <- terra::cells(s, 1:255)[[1]]
     drop <- setdiff(cl, source_cells)

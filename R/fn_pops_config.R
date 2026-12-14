@@ -25,12 +25,17 @@ write_param_files <- function(means, cov = NULL, dir, prefix) {
 }
 
 #' Single-host pest/host and competency tables (all hosts combined for now)
-write_host_tables <- function(dir) {
+#'
+#' @param mortality_rate,mortality_time_lag infested host units die at
+#'   `mortality_rate` per mortality step once they are older than
+#'   `mortality_time_lag` steps (pops-core cohorts; dead units are removed from
+#'   the host pool for the rest of the run). 0 turns mortality off.
+write_host_tables <- function(dir, mortality_rate = 0, mortality_time_lag = 1) {
   f_ph <- file.path(dir, "pest_host_table.csv")
   f_ct <- file.path(dir, "competency_table.csv")
   write.csv(data.frame(host = "all_hosts", susceptibility_mean = 1, susceptibility_sd = 0,
-                       mortality_rate_mean = 0, mortality_rate_sd = 0,
-                       mortality_time_lag = 1), f_ph, row.names = FALSE)
+                       mortality_rate_mean = mortality_rate, mortality_rate_sd = 0,
+                       mortality_time_lag = mortality_time_lag), f_ph, row.names = FALSE)
   write.csv(data.frame(all_hosts = c(0, 1), competency_mean = c(0, 1),
                        competency_sd = c(0, 0)), f_ct, row.names = FALSE)
   c(pest_host = f_ph, competency = f_ct)
@@ -93,7 +98,7 @@ pops_config <- function(year, role = c("calibrate", "validate"), files, out_dir,
     use_precipitation = FALSE, precipitation_coefficient_file = "",
     precipitation_coefficient_sd_file = "",
     weather_type = "deterministic",
-    mortality_frequency = "year", mortality_frequency_n = 1,
+    mortality_frequency = s$mortality_frequency %||% "year", mortality_frequency_n = 1,
     use_treatment = FALSE, treatments_file = "", treatment_dates = list(format(start)),
     treatment_method = "ratio", pesticide_durations = list(0), pesticide_efficacy = 0,
     use_quarantine = FALSE, quarantine_areas_file = "", quarantine_directions = "",

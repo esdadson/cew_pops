@@ -18,6 +18,7 @@
 suppressPackageStartupMessages({ library(PoPS); library(terra) })
 source("config/paths.R"); source("config/pops_settings.R")
 source("R/fn_grid.R"); source("R/fn_pops_config.R"); source("R/fn_pops_outputs.R")
+source("R/fn_rpops_patches.R")
 
 s <- pops_settings
 args <- commandArgs(trailingOnly = TRUE)
@@ -26,7 +27,7 @@ cal_years <- if (length(args)) as.integer(args) else s$cal_years
 root    <- paths$out
 in_dir  <- file.path(root, "pops_inputs")
 inf_dir <- file.path(in_dir, "infected")
-tables  <- write_host_tables(in_dir)
+tables  <- write_host_tables(in_dir, s$mortality_rate, s$mortality_time_lag)
 tmpl    <- rast(paths$template)
 
 summary_rows <- list()
@@ -58,6 +59,7 @@ for (t in cal_years) {
   yml <- write_pops_yaml(cfg, file.path(out, sprintf("config_validate_%d.yaml", v)))
   config <- configuration(yml)
   if (!is.null(config$failure)) stop(v, ": ", config$failure)
+  config <- copy_safe_host_pools(config)   # see R/fn_rpops_patches.R (4)
   rds <- file.path(out, "config.rds"); saveRDS(config, rds)
 
   message(sprintf("Forecasting %d with %d parameters (%d runs)", v, t, s$validation_iterations))

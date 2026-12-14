@@ -48,7 +48,7 @@ presets <- list(
     natural_dir = "N", anthropogenic_dir = "N", estimate_kappa = TRUE,
     host_groups = "all_hosts",                          # the only layer PoPS reads
     generation_size = 20, number_of_generations = 3,
-    validation_iterations = 20, number_of_cores = 12)
+    validation_iterations = 20, number_of_cores = 2)   # 12 workers x ~4.5 GB exhausted 32 GB RAM; 4 hit 95% with ~25 GB used by other apps
 )
 args <- commandArgs(trailingOnly = TRUE)
 inputs_only <- "inputs" %in% args
@@ -192,13 +192,13 @@ start_file <- function(yr) file.path(d$inf, sprintf("start_%d_previous_fall.tif"
 for (yr in sim_years) {
   src <- zone_source_cells(paths$traps, tmpl, s$start_zones, years = yr - 1)
   st <- starting_infection(rast(file.path(d$inf, sprintf("infected_%d.tif", yr - 1))),
-                           s$start_weeks_fall, tmpl, NULL, src)
+                           s$start_weeks_fall, tmpl, NULL, src, host = rast(host_file(yr)))
   writeRaster(st, start_file(yr), datatype = "INT1U", NAflag = 255,
               gdal = "COMPRESS=DEFLATE", overwrite = TRUE)
   message("start ", yr, ": ", global(st > 0, "sum", na.rm = TRUE)[[1]], " cells, ",
           global(st, "sum", na.rm = TRUE)[[1]], " infested host units")
 }
-tables <- write_host_tables(d_in)
+tables <- write_host_tables(d_in, s$mortality_rate, s$mortality_time_lag)
 input_files <- function(yr) list(
   start = start_file(yr), host = host_file(yr), total_pop = f_tp,
   temp_coef = file.path(d$coef, sprintf("temp_coef_%d.tif", yr)), mask = f_tmpl,
@@ -208,7 +208,7 @@ message(elapsed(), " inputs done")
 if (inputs_only) quit(save = "no")
 
 suppressPackageStartupMessages(library(PoPS))
-source("R/fn_rpops_patches.R"); patch_rpops_calibration()
+source("R/fn_rpops_patches.R"); patch_rpops_calibration(); patch_rpops_calibration_ranges()
 
 # ---- 6. calibrate cal_year (uninformative prior) --------------------------------
 res_file <- file.path(d$cal, "calibration_result.rds")
@@ -220,7 +220,9 @@ if (!file.exists(res_file)) {
                      n_obs = n_obs$observed_cell_weeks[n_obs$year == test$cal_year])
   config <- configuration(write_pops_yaml(cfg, file.path(d$cal, "config_calibrate.yaml")))
   if (!is.null(config$failure)) stop("calibration config: ", config$failure)
+  config <- copy_safe_host_pools(config)   # see R/fn_rpops_patches.R (4)
   config$keep_proposed_parameters <- TRUE   # see R/fn_rpops_patches.R
+  config$cew_ranges <- s$calibration_ranges       # see R/fn_rpops_patches.R
   rds <- file.path(d$cal, "config.rds"); saveRDS(config, rds)
   message(elapsed(), " calibrating ", test$cal_year, " (ABC ", s$generation_size, " x ",
           s$number_of_generations, ")")
@@ -241,6 +243,7 @@ f$param_means <- pf[["means"]]; f$param_cov <- pf[["cov"]]
 cfg <- pops_config(test$val_year, "validate", f, d$val, root, s)
 config <- configuration(write_pops_yaml(cfg, file.path(d$val, "config_validate.yaml")))
 if (!is.null(config$failure)) stop("validation config: ", config$failure)
+config <- copy_safe_host_pools(config)   # see R/fn_rpops_patches.R (4)
 rds <- file.path(d$val, "config.rds"); saveRDS(config, rds)
 message(elapsed(), " forecasting ", test$val_year, " (", s$validation_iterations, " runs)")
 pops_simulate(rds)
@@ -260,6 +263,7 @@ prob <- rast(fc[["prob"]])
 south <- zone_source_cells(paths$traps, tmpl, 2, years = test$val_year)
 other <- setdiff(zone_source_cells(paths$traps, tmpl, 0:1, years = test$val_year), south)
 mcc <- function(tp, tn, fp, fn) {
+  tp <- as.numeric(tp); tn <- as.numeric(tn); fp <- as.numeric(fp); fn <- as.numeric(fn)  # no int overflow
   den <- sqrt((tp + fp) * (tp + fn) * (tn + fp) * (tn + fn))
   if (den == 0) NA_real_ else (tp * tn - fp * fn) / den
 }

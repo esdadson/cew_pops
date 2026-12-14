@@ -31,3 +31,105 @@ patch_rpops_calibration <- function() {
   utils::assignInNamespace("draw_parameters", patched, ns = "PoPS")
   invisible(TRUE)
 }
+
+# 3. calibrate()'s ABC draws generation-1 proposals from ranges hard-coded in
+#    rpops (for grids coarser than 1 km: long-distance scale 3-80 km, percent
+#    natural dispersal 0.87-1), and later generations reject percent natural
+#    dispersal <= 0.85. Corn earworm migrates hundreds of km, so these ranges
+#    never let calibration try the dispersal that reaches northern traps.
+#    patch_rpops_calibration_ranges() rewrites those expressions in calibrate()
+#    so they read config$cew_ranges:
+#      reproductive_rate            = c(lo, hi)  drawn log-uniform (rpops: 0.055-8)
+#      anthropogenic_distance_scale = c(lo, hi)  m, drawn log-uniform
+#      natural_distance_scale       = c(lo, hi)  m, drawn log-uniform
+#      percent_natural_dispersal    = c(lo, hi)  drawn uniform; lo is also the
+#                                                later-generation lower bound
+#    A range left NULL (or a config without cew_ranges) keeps rpops' default.
+#    Only the ABC branch is changed, not MCMC. Call PoPS:::calibrate() or
+#    calibrate() after patching (both are updated).
+
+.cew_replace_calls <- function(e, map, hits) {
+  for (k in seq_along(map)) if (identical(e, map[[k]]$from)) {
+    hits[[names(map)[k]]] <- hits[[names(map)[k]]] + 1L
+    return(map[[k]]$to)
+  }
+  if (is.call(e)) {
+    for (i in seq_along(e)) {
+      if (identical(e[[i]], quote(expr = ))) next      # empty argument, e.g. x[, 1]
+      if (is.call(e[[i]])) e[[i]] <- .cew_replace_calls(e[[i]], map, hits)
+    }
+  }
+  e
+}
+
+patch_rpops_calibration_ranges <- function() {
+  ns <- asNamespace("PoPS")
+  cal <- get("calibrate", envir = ns)
+  if (isTRUE(attr(cal, "cew_ranges_patched"))) return(invisible(TRUE))
+  logu <- function(name, orig) bquote(
+    if (is.null(config$cew_ranges[[.(name)]])) .(orig) else
+      round(exp(runif(1, log(config$cew_ranges[[.(name)]][1]),
+                      log(config$cew_ranges[[.(name)]][2])))))
+  logu2 <- function(name, orig) bquote(            # log-uniform, 2 decimals
+    if (is.null(config$cew_ranges[[.(name)]])) .(orig) else
+      round(exp(runif(1, log(config$cew_ranges[[.(name)]][1]),
+                      log(config$cew_ranges[[.(name)]][2]))), 2))
+  unif <- function(name, orig) bquote(
+    if (is.null(config$cew_ranges[[.(name)]])) .(orig) else
+      round(runif(1, config$cew_ranges[[.(name)]][1], config$cew_ranges[[.(name)]][2]), 3))
+  o <- list(
+    repro       = quote(round(runif(1, 0.055, 8), digits = 2)),
+    anth_coarse = quote(round(runif(1, 30, 800), digits = 0) * 100),
+    anth_fine   = quote(round(runif(1, 30, 80), digits = 0) * 100),
+    nat_coarse  = quote(round(runif(1, 0.5, 500), digits = 1) * 10),
+    nat_fine    = quote(round(runif(1, 0.5, 500), digits = 1)),
+    pnat        = quote(round(runif(1, 0.87, 1), digits = 3)),
+    pnat_bound  = quote(proposed_parameters[3] <= 0.85))
+  map <- list(
+    repro       = list(from = o$repro,       to = logu2("reproductive_rate", o$repro)),
+    anth_coarse = list(from = o$anth_coarse, to = logu("anthropogenic_distance_scale", o$anth_coarse)),
+    anth_fine   = list(from = o$anth_fine,   to = logu("anthropogenic_distance_scale", o$anth_fine)),
+    nat_coarse  = list(from = o$nat_coarse,  to = logu("natural_distance_scale", o$nat_coarse)),
+    nat_fine    = list(from = o$nat_fine,    to = logu("natural_distance_scale", o$nat_fine)),
+    pnat        = list(from = o$pnat,        to = unif("percent_natural_dispersal", o$pnat)),
+    pnat_bound  = list(from = o$pnat_bound,  to = quote(proposed_parameters[3] <=
+      (if (is.null(config$cew_ranges$percent_natural_dispersal)) 0.85 else
+         config$cew_ranges$percent_natural_dispersal[1]))))
+  # every pattern must be replaced (in the ABC branch), or rpops changed and the
+  # patch is unsafe
+  hits <- new.env(); for (nm in names(map)) hits[[nm]] <- 0L
+  new_body <- .cew_replace_calls(body(cal), map, hits)
+  n <- unlist(mget(names(map), envir = hits))
+  if (any(n < 1)) stop("patch_rpops_calibration_ranges: not found in PoPS::calibrate(): ",
+                       paste(names(n)[n < 1], collapse = ", "), " (rpops version changed?)")
+  body(cal) <- new_body
+  attr(cal, "cew_ranges_patched") <- TRUE
+  utils::assignInNamespace("calibrate", cal, ns = "PoPS")
+  if ("package:PoPS" %in% search() &&
+      !isTRUE(attr(get("calibrate", pos = "package:PoPS"), "cew_ranges_patched"))) {
+    pe <- as.environment("package:PoPS")
+    unlockBinding("calibrate", pe); assign("calibrate", cal, envir = pe); lockBinding("calibrate", pe)
+  }
+  invisible(TRUE)
+}
+
+# 4. rpops' configuration() stores host_pools[[i]]$total_hosts as an integer
+#    matrix. Rcpp passes integer matrices to pops-core without copying, so
+#    pops-core edits the config's starting total hosts in place. Without
+#    mortality nothing changes total hosts, but with mortality every run
+#    removes dead hosts from the starting data that the next ABC proposal (or
+#    the next validation run on the same worker) reuses. The next run then
+#    has fewer hosts than infected units and pops-core stops with "Mortality[i]
+#    is higher than current number of total hosts". Other host-pool matrices
+#    are doubles, which Rcpp copies. Converting the integer ones to double
+#    makes every run start from the original state. Apply to every config
+#    from configuration() before saveRDS().
+copy_safe_host_pools <- function(config) {
+  to_dbl <- function(x) {
+    if (is.list(x)) return(lapply(x, to_dbl))
+    if (is.matrix(x) && is.integer(x)) storage.mode(x) <- "double"
+    x
+  }
+  config$host_pools <- lapply(config$host_pools, function(hp) lapply(hp, to_dbl))
+  config
+}

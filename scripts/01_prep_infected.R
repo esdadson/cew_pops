@@ -42,12 +42,14 @@ for (yr in intersect(years, c(s$cal_years, s$cal_years + 1))) {
   seed_year <- if (s$start_method == "previous_fall") yr - 1 else yr
   src <- if (is.null(s$start_zones)) NULL else
     zone_source_cells(paths$traps, tmpl, s$start_zones, years = seed_year)
+  host_yr <- rast(file.path(paths$host, sprintf("all_hosts_%d.tif",
+                                                host_years[which.min(abs(host_years - yr))])))
   st <- switch(s$start_method,
     early_season  = starting_infection(rast(infected_file(yr)), s$start_weeks_early, tmpl,
-                                       s$start_max_lat, src),
+                                       s$start_max_lat, src, host = host_yr),
     previous_fall = if (file.exists(infected_file(yr - 1)))
       starting_infection(rast(infected_file(yr - 1)), s$start_weeks_fall, tmpl,
-                         s$start_max_lat, src))
+                         s$start_max_lat, src, host = host_yr))
   if (is.null(st)) { message("no start for ", yr); next }
   message("start ", yr, ": ", global(st > 0, "sum", na.rm = TRUE)[[1]], " source cells")
   writeRaster(st, file.path(inf_dir, sprintf("start_%d_%s.tif", yr, s$start_method)),
