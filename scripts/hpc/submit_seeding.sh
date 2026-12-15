@@ -9,8 +9,12 @@
 #   CEW_GENERATION_SIZE      ABC proposals kept per generation (default 100)
 #   CEW_GENERATIONS          ABC generations (default 5)
 #   CEW_VALIDATION_RUNS      stochastic forecast runs (default 50)
-#   CEW_LATENCY, CEW_MORTALITY_LAG  latency and infectious weeks (default 2 and 3)
-#   CEW_RUN_LABEL            output sub-folder (default abc<size>x<gens>_lat<L>_lag<K>)
+#   CEW_LATENCY, CEW_MORTALITY_LAG  latency and weeks before mortality starts (default 2 and 3)
+#   CEW_MORTALITY_RATE       weekly mortality of infested units after the lag (default 0.5; 0 = off)
+#   CEW_TEMP_REF_DD          degree-days per day that give a temperature coefficient of 1 (default 10)
+#   CEW_SUCCESS_METRIC       rpops calibration metric (default "mcc and RMSE")
+#   CEW_RUN_LABEL            output sub-folder (default
+#                            abc<size>x<gens>_lat<L>_lag<K>_mort<M>_ref<T>_<metric>)
 # e.g. FIRST=2008 LAST=2012 CEW_GENERATION_SIZE=200 bash scripts/hpc/submit_seeding.sh
 #
 # The 5 km inputs for every year FIRST-1..LAST+1 must already exist in

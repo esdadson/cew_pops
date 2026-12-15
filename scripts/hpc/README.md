@@ -46,7 +46,11 @@ squeue -u $USER                             # PD waiting, R running
 Settings (environment variables, defaults in brackets): `FIRST` [2008], `LAST`
 [2010], `CEW_GENERATION_SIZE` [100], `CEW_GENERATIONS` [5],
 `CEW_VALIDATION_RUNS` [50], `CEW_LATENCY` [2], `CEW_MORTALITY_LAG` [3],
-`CEW_RUN_LABEL` [abc<size>x<gens>_lat<L>_lag<K>].
+`CEW_MORTALITY_RATE` [0.5; 0 turns mortality off], `CEW_TEMP_REF_DD` [10 degree-days
+a day = temperature coefficient 1], `CEW_SUCCESS_METRIC` ["mcc and RMSE"],
+`CEW_RUN_LABEL` [abc<size>x<gens>_lat<L>_lag<K>_mort<M>_ref<T>_<metric>, e.g.
+abc100x5_lat2_lag3_mort0.5_ref10_mccandrmse]. Quote values with spaces:
+`CEW_SUCCESS_METRIC="mcc" bash scripts/hpc/submit_seeding.sh`.
 Resources are the `#SBATCH` lines in `seeding.slurm` (16 cores, 96 GB, 2 days;
 each rpops worker needs ~4.5 GB on the 5 km grid).
 

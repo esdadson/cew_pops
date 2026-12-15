@@ -36,10 +36,16 @@ export CEW_VALIDATION_RUNS=${CEW_VALIDATION_RUNS:-50}
 export CEW_CORES=${SLURM_CPUS_PER_TASK}
 export CEW_LATENCY=${CEW_LATENCY:-2}
 export CEW_MORTALITY_LAG=${CEW_MORTALITY_LAG:-3}
-export CEW_RUN_LABEL=${CEW_RUN_LABEL:-abc${CEW_GENERATION_SIZE}x${CEW_GENERATIONS}_lat${CEW_LATENCY}_lag${CEW_MORTALITY_LAG}}
+export CEW_MORTALITY_RATE=${CEW_MORTALITY_RATE:-0.5}
+export CEW_TEMP_REF_DD=${CEW_TEMP_REF_DD:-10}
+export CEW_SUCCESS_METRIC="${CEW_SUCCESS_METRIC:-mcc and RMSE}"
+METRIC_TAG=$(echo "${CEW_SUCCESS_METRIC}" | tr -cd "[:alnum:]" | tr "[:upper:]" "[:lower:]")   # e.g. mccandrmse
+export CEW_RUN_LABEL=${CEW_RUN_LABEL:-abc${CEW_GENERATION_SIZE}x${CEW_GENERATIONS}_lat${CEW_LATENCY}_lag${CEW_MORTALITY_LAG}_mort${CEW_MORTALITY_RATE}_ref${CEW_TEMP_REF_DD}_${METRIC_TAG}}
 
 echo "$(date) scenario ${SC}, calibrate ${FIRST:-2008}-${LAST:-2010}, ABC" \
      "${CEW_GENERATION_SIZE} x ${CEW_GENERATIONS}, ${CEW_VALIDATION_RUNS} forecast runs," \
-     "${CEW_CORES} cores, label ${CEW_RUN_LABEL}"
+     "${CEW_CORES} cores, latency ${CEW_LATENCY}, mortality ${CEW_MORTALITY_RATE} after" \
+     "${CEW_MORTALITY_LAG} weeks, temperature reference ${CEW_TEMP_REF_DD} DD/day," \
+     "metric '${CEW_SUCCESS_METRIC}', label ${CEW_RUN_LABEL}"
 Rscript scripts/test_seeding.R "${SC}" "${FIRST:-2008}" "${LAST:-2010}"
 echo "$(date) done"

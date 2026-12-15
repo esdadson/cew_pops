@@ -1,13 +1,27 @@
 # Spring-start seeding scenarios on the 5 km eastern test grid (east_5km inputs).
 #
 # Each simulated year starts in PoPS week 14 (1-7 April) and runs to week 41, with
-# a ~4 week generation: latency 2 weeks, and an infested unit disperses for
-# mortality_time_lag = 3 weeks before it dies (rate 1), so its offspring become
-# infectious 3-5 weeks later (mean 4). PoPS has no spread in development time,
-# so the infectious period must be at least latency + 1 weeks or generations stop
-# overlapping and every other pair of weeks has no infested units at all (seen
-# with latency 3, lag 1: infested only in weeks 17-18, 21-22, ...). Calibration scores only
-# transitional + northern trap cells (Lawton et al. 2022 zone_30y 0-1) in weeks
+# latency 2 weeks and mortality_time_lag = 3: an infested unit disperses for at least
+# 3 weeks, then dies at mortality_rate (default 0.5) per week, so its first offspring
+# become infectious 3 weeks after it does. PoPS has no spread in development time,
+# so with mortality_rate 1 the infectious period must be at least latency + 1 weeks
+# or generations stop overlapping and every other pair of weeks has no infested
+# units at all (seen with latency 3, lag 1: infested only in weeks 17-18, 21-22, ...).
+# Dead units leave the host pool for the rest of the year, so a high rate empties
+# source cells by late summer (single-run tests, Dec 2026: rate 1 cut Mississippi
+# presence to ~50 % against 90 % observed; rate 0 left every host cell occupied by
+# week 41).
+#
+# Temperature coefficient: the stored one is daily DD / (t_high - t_low) = DD / 20.7,
+# so even a hot week scores ~0.4-0.7 and May in the Corn Belt ~0.1. PoPS multiplies
+# both the dispersers leaving a cell and establishment where they land by it, which
+# held arrival in the north back 4-6 weeks. temp_ref_dd rescales it to
+# DD / temp_ref_dd per day, capped at 1 (default 10; 20.7 keeps the stored values).
+# Calibration success metric: "mcc and RMSE" by default (RMSE of infested units at
+# trap cells, so the catch level counts, not only presence; R/fn_rpops_patches.R #5).
+#
+# Calibration scores only transitional + northern trap cells (Lawton et al. 2022
+# zone_30y 0-1) in weeks
 # 18-40; forecasts are scored in weeks 18-40 at every trap cell and reported by
 # zone and by state (Mississippi, North Carolina, Virginia).
 #
@@ -33,20 +47,23 @@
 #        default 2008 2008 (calibrate 2008, forecast 2009)
 # Environment overrides (e.g. on the HPC): CEW_TEST_DIR, CEW_RUN_LABEL (output
 # sub-folder), CEW_GENERATION_SIZE, CEW_GENERATIONS, CEW_VALIDATION_RUNS,
-# CEW_CORES, CEW_FLTX_FRACTION, CEW_LATENCY, CEW_MORTALITY_LAG.
+# CEW_CORES, CEW_FLTX_FRACTION, CEW_LATENCY, CEW_MORTALITY_LAG, CEW_MORTALITY_RATE,
+# CEW_TEMP_REF_DD, CEW_SUCCESS_METRIC.
 # On Hazel it runs only inside a Slurm job (scripts/hpc/README.md).
 
 suppressPackageStartupMessages({ library(terra); library(data.table); library(sf) })
 source("config/paths.R"); source("config/pops_settings.R")
 source("R/fn_grid.R"); source("R/fn_pops_inputs.R"); source("R/fn_pops_config.R")
-source("R/fn_pops_outputs.R")
+source("R/fn_pops_outputs.R"); source("R/fn_temperature_coefficient.R")
 terraOptions(progress = 0)
 
 env_num <- function(name, default) { v <- Sys.getenv(name, ""); if (nzchar(v)) as.numeric(v) else default }
 seed <- list(
   start_week = 14, end_week = 41, score_weeks = 18:40, cal_zones = 0:1,
-  latency_period = env_num("CEW_LATENCY", 2), mortality_rate = 1,
+  latency_period = env_num("CEW_LATENCY", 2), mortality_rate = env_num("CEW_MORTALITY_RATE", 0.5),
   mortality_time_lag = env_num("CEW_MORTALITY_LAG", 3),
+  temp_ref_dd = env_num("CEW_TEMP_REF_DD", 10),
+  success_metric = Sys.getenv("CEW_SUCCESS_METRIC", "mcc and RMSE"),
   spring_weeks = 9:13, fall_weeks = 36:52,
   fltx_fraction = env_num("CEW_FLTX_FRACTION", 0.10), fl_max_lat = 30, tx_max_lat = 29.5,
   generation_size = env_num("CEW_GENERATION_SIZE", 20),
@@ -74,6 +91,7 @@ s[c("latency_period", "mortality_rate", "mortality_time_lag", "generation_size",
   seed[c("latency_period", "mortality_rate", "mortality_time_lag", "generation_size",
          "number_of_generations", "validation_iterations", "number_of_cores")]
 s$start_week <- seed$start_week
+s$success_metric <- seed$success_metric
 # pops-core counts the end date as one more step when the run starts mid-year
 # (from 1 Jan its year-end rule keeps 52): end = start + 7 * 27 gives 28 outputs,
 # weeks 14-41, so every weekly input has 28 layers. Checked with rpops 3.0.0.
@@ -107,7 +125,9 @@ elapsed <- function() sprintf("[%5.1f min]", as.numeric(difftime(Sys.time(), t0,
 message("seeding scenario ", scenario, ": calibrate ", paste(range(cal_years), collapse = "-"),
         ", weeks ", seed$start_week, "-", seed$end_week, ", score weeks ",
         min(seed$score_weeks), "-", max(seed$score_weeks), ", latency ", s$latency_period,
-        ", mortality lag ", s$mortality_time_lag, ", ABC ", s$generation_size, " x ",
+        ", mortality rate ", s$mortality_rate, " after ", s$mortality_time_lag,
+        " weeks, temperature reference ", seed$temp_ref_dd, " DD/day, metric '",
+        s$success_metric, "', ABC ", s$generation_size, " x ",
         s$number_of_generations, if (nzchar(run_label)) paste0(", label ", run_label))
 yaml::write_yaml(seed, file.path(d$out, "seeding_settings.yaml"))
 
@@ -124,10 +144,14 @@ zone_cells <- function(yr) {
 
 # ---- weekly inputs trimmed to the run weeks ----------------------------------------
 coef_file <- function(yr) {
-  f <- file.path(d$seed, sprintf("temp_coef_%d_w%02d_%02d.tif", yr, seed$start_week, seed$end_week))
-  if (!file.exists(f))
-    writeRaster(rast(file.path(d$coef, sprintf("temp_coef_%d.tif", yr)))[[wk_run]], f,
-                datatype = "FLT4S", gdal = "COMPRESS=DEFLATE")
+  scale <- (CEW_T_HIGH - CEW_T_LOW) / seed$temp_ref_dd       # 1 keeps the stored coefficient
+  f <- file.path(d$seed, sprintf("temp_coef_%d_w%02d_%02d%s.tif", yr, seed$start_week, seed$end_week,
+                                 if (abs(scale - 1) < 1e-9) "" else sprintf("_ref%g", seed$temp_ref_dd)))
+  if (!file.exists(f)) {
+    r <- rast(file.path(d$coef, sprintf("temp_coef_%d.tif", yr)))[[wk_run]]
+    if (abs(scale - 1) >= 1e-9) r <- clamp(r * scale, upper = 1, values = TRUE)   # per layer
+    writeRaster(r, f, datatype = "FLT4S", gdal = "COMPRESS=DEFLATE")
+  }
   f
 }
 # reference infected raster: run weeks only, NA outside the score weeks and, for
@@ -188,7 +212,7 @@ start_file <- function(yr) {
 }
 start_summary <- function(f) {
   st <- rast(f); cl <- cells(st, 1:255)[[1]]
-  list(cells = length(cl), units = sum(st[cl][[1]]),
+  list(cells = length(cl), units = if (length(cl)) sum(st[cl][[1]]) else 0,
        states = if (length(cl)) paste(names(tb <- sort(table(state_of(cl)), decreasing = TRUE)),
                                      tb, sep = " ", collapse = ", ") else "")
 }
@@ -214,6 +238,7 @@ if (inputs_only) {
 
 suppressPackageStartupMessages(library(PoPS))
 source("R/fn_rpops_patches.R"); patch_rpops_calibration(); patch_rpops_calibration_ranges()
+patch_rpops_rmse()
 
 mcc <- function(tp, tn, fp, fn) {
   tp <- as.numeric(tp); tn <- as.numeric(tn); fp <- as.numeric(fp); fn <- as.numeric(fn)

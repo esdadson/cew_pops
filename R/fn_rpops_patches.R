@@ -133,3 +133,29 @@ copy_safe_host_pools <- function(config) {
   config$host_pools <- lapply(config$host_pools, function(hp) lapply(hp, to_dbl))
   config
 }
+
+# 5. quantity_allocation_disagreement() computes RMSE only over cells where the
+#    reference + simulated value is > 0 and the reference is not NA. In a week
+#    with no scored trap cells (here weeks 14-17 and 41, all NA) or with no
+#    infested units at any trap cell, that set is empty and Metrics::rmse()
+#    returns NaN. calibrate() sums the weekly statistics, so one NaN week makes
+#    the RMSE NaN and its threshold test `rmse <= rmse_threshold` stops with
+#    "missing value where TRUE/FALSE needed" whenever the success metric uses
+#    RMSE ("rmse", "mcc and RMSE", ...). Fix: a week with no cells to compare
+#    contributes 0. calibrate() divides by the number of outputs (28 here), so
+#    every proposal's RMSE is scaled the same way. Only the calibrating process
+#    is patched; pops_simulate()/validate() workers load an unpatched PoPS,
+#    where a NaN only appears in the validation tables.
+patch_rpops_rmse <- function() {
+  ns <- asNamespace("PoPS")
+  orig <- get("quantity_allocation_disagreement", envir = ns)
+  if (isTRUE(attr(orig, "cew_patched"))) return(invisible(TRUE))
+  patched <- function(...) {
+    out <- orig(...)
+    if (!is.finite(out$rmse)) out$rmse <- 0
+    out
+  }
+  attr(patched, "cew_patched") <- TRUE
+  utils::assignInNamespace("quantity_allocation_disagreement", patched, ns = "PoPS")
+  invisible(TRUE)
+}
