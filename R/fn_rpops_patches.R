@@ -169,23 +169,29 @@ patch_rpops_rmse <- function() {
 #    the check stops with "missing value where TRUE/FALSE needed" - after the
 #    whole ABC has run. Year 1 (prior weight 0) is unaffected; every chained
 #    year (prior = previous posterior) fails. Fix: read the files here.
-#    Paths are relative to the working directory, as for the other inputs.
+#    Paths are relative to config$input_path (as rpops resolves its other
+#    inputs), which is read from calibrate()'s frame; the working directory is
+#    the repo, not the run folder. Year 1 (prior weight 0) passes through
+#    untouched, as rpops never uses the prior there.
 patch_rpops_prior_files <- function() {
   ns <- asNamespace("PoPS")
   orig <- get("bayesian_mnn_checks", envir = ns)
   if (isTRUE(attr(orig, "cew_patched"))) return(invisible(TRUE))
-  read_vec <- function(x) {
-    if (!is.character(x)) return(x)
-    as.numeric(utils::read.csv(x)[[1]])
-  }
-  read_mat <- function(x) {
-    if (!is.character(x)) return(x)
-    m <- as.matrix(utils::read.csv(x)); dimnames(m) <- NULL; m
-  }
   patched <- function(prior_means, prior_cov_matrix, calibrated_means,
                       calibrated_cov_matrix, prior_weight, weight) {
-    orig(read_vec(prior_means), read_mat(prior_cov_matrix), calibrated_means,
-         calibrated_cov_matrix, prior_weight, weight)
+    if (prior_weight > 0 && (is.character(prior_means) || is.character(prior_cov_matrix))) {
+      cfg <- get0("config", envir = parent.frame(), inherits = FALSE)
+      root <- if (is.list(cfg) && !is.null(cfg$input_path)) cfg$input_path else "."
+      path <- function(x) if (file.exists(x)) x else file.path(root, x)
+      if (is.character(prior_means))
+        prior_means <- as.numeric(utils::read.csv(path(prior_means))[[1]])
+      if (is.character(prior_cov_matrix)) {
+        m <- as.matrix(utils::read.csv(path(prior_cov_matrix))); dimnames(m) <- NULL
+        prior_cov_matrix <- m
+      }
+    }
+    orig(prior_means, prior_cov_matrix, calibrated_means, calibrated_cov_matrix,
+         prior_weight, weight)
   }
   attr(patched, "cew_patched") <- TRUE
   utils::assignInNamespace("bayesian_mnn_checks", patched, ns = "PoPS")
