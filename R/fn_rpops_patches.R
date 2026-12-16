@@ -159,3 +159,35 @@ patch_rpops_rmse <- function() {
   utils::assignInNamespace("quantity_allocation_disagreement", patched, ns = "PoPS")
   invisible(TRUE)
 }
+
+# 6. Priors given as files are never read.
+#    With a config file, rpops 3.0.0 calibrate() keeps prior_means_file and
+#    prior_cov_matrix_file as path strings and never loads them. After the ABC
+#    finishes it combines prior and posterior in bayesian_mnn_checks() using
+#    config$prior_means / config$prior_cov_matrix, which partially match the
+#    *_file entries, so it gets the path strings. nrow() of a string is NULL and
+#    the check stops with "missing value where TRUE/FALSE needed" - after the
+#    whole ABC has run. Year 1 (prior weight 0) is unaffected; every chained
+#    year (prior = previous posterior) fails. Fix: read the files here.
+#    Paths are relative to the working directory, as for the other inputs.
+patch_rpops_prior_files <- function() {
+  ns <- asNamespace("PoPS")
+  orig <- get("bayesian_mnn_checks", envir = ns)
+  if (isTRUE(attr(orig, "cew_patched"))) return(invisible(TRUE))
+  read_vec <- function(x) {
+    if (!is.character(x)) return(x)
+    as.numeric(utils::read.csv(x)[[1]])
+  }
+  read_mat <- function(x) {
+    if (!is.character(x)) return(x)
+    m <- as.matrix(utils::read.csv(x)); dimnames(m) <- NULL; m
+  }
+  patched <- function(prior_means, prior_cov_matrix, calibrated_means,
+                      calibrated_cov_matrix, prior_weight, weight) {
+    orig(read_vec(prior_means), read_mat(prior_cov_matrix), calibrated_means,
+         calibrated_cov_matrix, prior_weight, weight)
+  }
+  attr(patched, "cew_patched") <- TRUE
+  utils::assignInNamespace("bayesian_mnn_checks", patched, ns = "PoPS")
+  invisible(TRUE)
+}

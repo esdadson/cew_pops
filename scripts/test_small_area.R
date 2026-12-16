@@ -221,7 +221,7 @@ message(elapsed(), " inputs done")
 if (inputs_only) quit(save = "no")
 
 suppressPackageStartupMessages(library(PoPS))
-source("R/fn_rpops_patches.R"); patch_rpops_calibration(); patch_rpops_calibration_ranges()
+source("R/fn_rpops_patches.R"); patch_rpops_calibration(); patch_rpops_calibration_ranges(); patch_rpops_prior_files()
 
 # ---- 6. calibrate cal_year (uninformative prior) --------------------------------
 res_file <- file.path(d$cal, "calibration_result.rds")

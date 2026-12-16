@@ -238,7 +238,7 @@ if (inputs_only) {
 
 suppressPackageStartupMessages(library(PoPS))
 source("R/fn_rpops_patches.R"); patch_rpops_calibration(); patch_rpops_calibration_ranges()
-patch_rpops_rmse()
+patch_rpops_rmse(); patch_rpops_prior_files()
 
 mcc <- function(tp, tn, fp, fn) {
   tp <- as.numeric(tp); tn <- as.numeric(tn); fp <- as.numeric(fp); fn <- as.numeric(fn)

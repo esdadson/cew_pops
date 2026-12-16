@@ -15,6 +15,7 @@ source("config/paths.R"); source("config/pops_settings.R")
 source("R/fn_pops_config.R"); source("R/fn_rpops_patches.R")
 patch_rpops_calibration()          # rpops 3.0.0 calibrate() ignores its ABC proposals otherwise
 patch_rpops_calibration_ranges()   # generation-1 ranges from s$calibration_ranges
+patch_rpops_prior_files()          # chained years: rpops never reads prior files
 
 s <- pops_settings
 args <- commandArgs(trailingOnly = TRUE)
