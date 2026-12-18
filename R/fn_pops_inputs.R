@@ -34,8 +34,11 @@ infected_from_occurrence <- function(occ, host, min_one = FALSE) {
 #' @return single layer: max infested host units over those weeks, 0 elsewhere
 #'   inside the domain.
 starting_infection <- function(infected, weeks, template, max_lat = NULL,
-                               source_cells = NULL, host = NULL) {
-  s <- suppressWarnings(terra::app(infected[[weeks]], max, na.rm = TRUE))
+                               source_cells = NULL, host = NULL,
+                               combine = c("max", "sum")) {
+  # combine: "max" takes each cell's largest weekly value, "sum" adds the weeks up
+  combine <- match.arg(combine)
+  s <- suppressWarnings(terra::app(infected[[weeks]], combine, na.rm = TRUE))
   s <- terra::ifel(is.na(s) | !is.finite(s), 0, s)
   # `host`: host layer of the simulated year. A previous-fall start comes from
   # last year's host map, so a cell can start with more infested units than it

@@ -33,7 +33,8 @@
 #   fallspring  southern-zone trap cells with catches in weeks 36-52 of the
 #               previous year or weeks 9-13 of this year (the larger value)
 # Trap starts use the same rule as the January start: the largest weekly number
-# of infested units in the window, capped at this year's host.
+# of infested units in the window, capped at this year's host. With
+# CEW_SPRING_COMBINE=sum the weeks are added up instead (still capped at host).
 #
 # Calibration is rolling: calibrate t, forecast t + 1; the prior for t is the
 # posterior of the latest earlier year of the same scenario (Jones et al. 2021).
@@ -48,7 +49,11 @@
 # Environment overrides (e.g. on the HPC): CEW_TEST_DIR, CEW_RUN_LABEL (output
 # sub-folder), CEW_GENERATION_SIZE, CEW_GENERATIONS, CEW_VALIDATION_RUNS,
 # CEW_CORES, CEW_FLTX_FRACTION, CEW_LATENCY, CEW_MORTALITY_LAG, CEW_MORTALITY_RATE,
-# CEW_TEMP_REF_DD, CEW_SUCCESS_METRIC.
+# CEW_TEMP_REF_DD, CEW_SUCCESS_METRIC, CEW_START_WEEK (default 14), CEW_SCORE_WEEKS
+# (default 18:40), CEW_SPRING_WEEKS (default 9:13) and CEW_SPRING_COMBINE (max|sum).
+# The spring window must end before the start week, or the start would use catches
+# made after the simulation begins. Mid-May start, seed from all catches since 1 Jan:
+#   CEW_START_WEEK=20 CEW_SPRING_WEEKS=1:19 CEW_SPRING_COMBINE=sum CEW_SCORE_WEEKS=20:40
 # On Hazel it runs only inside a Slurm job (scripts/hpc/README.md).
 
 suppressPackageStartupMessages({ library(terra); library(data.table); library(sf) })
@@ -58,13 +63,23 @@ source("R/fn_pops_outputs.R"); source("R/fn_temperature_coefficient.R")
 terraOptions(progress = 0)
 
 env_num <- function(name, default) { v <- Sys.getenv(name, ""); if (nzchar(v)) as.numeric(v) else default }
+# weeks as "20:40", "20-40" or "1,2,3"
+env_weeks <- function(name, default) {
+  v <- Sys.getenv(name, ""); if (!nzchar(v)) return(default)
+  if (grepl("[:-]", v)) { r <- as.integer(strsplit(v, "[:-]")[[1]]); return(r[1]:r[2]) }
+  as.integer(strsplit(v, ",")[[1]])
+}
 seed <- list(
-  start_week = 14, end_week = 41, score_weeks = 18:40, cal_zones = 0:1,
+  start_week = env_num("CEW_START_WEEK", 14), end_week = 41,
+  score_weeks = env_weeks("CEW_SCORE_WEEKS", 18:40), cal_zones = 0:1,
   latency_period = env_num("CEW_LATENCY", 2), mortality_rate = env_num("CEW_MORTALITY_RATE", 0.5),
   mortality_time_lag = env_num("CEW_MORTALITY_LAG", 3),
   temp_ref_dd = env_num("CEW_TEMP_REF_DD", 10),
   success_metric = Sys.getenv("CEW_SUCCESS_METRIC", "mcc and RMSE"),
-  spring_weeks = 9:13, fall_weeks = 36:52,
+  spring_weeks = env_weeks("CEW_SPRING_WEEKS", 9:13), fall_weeks = 36:52,
+  # how a trap start combines its weeks per cell: "max" (largest week) or "sum"
+  # (added up); either way capped at this year's host
+  spring_combine = Sys.getenv("CEW_SPRING_COMBINE", "max"),
   fltx_fraction = env_num("CEW_FLTX_FRACTION", 0.10), fl_max_lat = 30, tx_max_lat = 29.5,
   generation_size = env_num("CEW_GENERATION_SIZE", 20),
   number_of_generations = env_num("CEW_GENERATIONS", 3),
@@ -98,6 +113,17 @@ s$success_metric <- seed$success_metric
 s$n_weeks <- seed$end_week - seed$start_week
 wk_run <- seed$start_week:seed$end_week                  # calendar weeks simulated
 score_j <- which(wk_run %in% seed$score_weeks)           # their positions in the run
+stopifnot(all(seed$score_weeks %in% wk_run), seed$spring_combine %in% c("max", "sum"))
+# a trap start may only use catches made before the simulation begins
+if (max(seed$spring_weeks) >= seed$start_week)
+  stop("spring weeks (", paste(range(seed$spring_weeks), collapse = "-"),
+       ") must end before the start week (", seed$start_week, ")")
+# file-name tags for non-default score weeks and spring windows, so cached inputs
+# built for other settings are never reused
+score_tag <- if (identical(as.integer(seed$score_weeks), 18:40)) "" else
+  sprintf("_s%02d-%02d", min(seed$score_weeks), max(seed$score_weeks))
+spring_tag <- if (identical(as.integer(seed$spring_weeks), 9:13) && seed$spring_combine == "max") "" else
+  sprintf("_sp%02d-%02d%s", min(seed$spring_weeks), max(seed$spring_weeks), seed$spring_combine)
 
 root <- normalizePath(Sys.getenv("CEW_TEST_DIR", file.path(paths$out, "pops_test", "east_5km")),
                       winslash = "/", mustWork = FALSE)
@@ -129,6 +155,10 @@ message("seeding scenario ", scenario, ": calibrate ", paste(range(cal_years), c
         " weeks, temperature reference ", seed$temp_ref_dd, " DD/day, metric '",
         s$success_metric, "', ABC ", s$generation_size, " x ",
         s$number_of_generations, if (nzchar(run_label)) paste0(", label ", run_label))
+if (scenario != "fltx")
+  message("trap start: southern catches in weeks ", paste(range(seed$spring_weeks), collapse = "-"),
+          if (scenario == "fallspring") " (and last year's weeks 36-52)",
+          ", combined by ", seed$spring_combine, ", capped at host")
 yaml::write_yaml(seed, file.path(d$out, "seeding_settings.yaml"))
 
 # ---- states and zones of trap cells -----------------------------------------------
@@ -157,8 +187,8 @@ coef_file <- function(yr) {
 # reference infected raster: run weeks only, NA outside the score weeks and, for
 # calibration, at every trap cell outside cal_zones (rpops skips NA cells)
 reference_file <- function(yr, role) {
-  f <- file.path(d$seed, sprintf("infected_%d_w%02d_%02d_%s.tif", yr, seed$start_week,
-                                 seed$end_week, role))
+  f <- file.path(d$seed, sprintf("infected_%d_w%02d_%02d%s_%s.tif", yr, seed$start_week,
+                                 seed$end_week, score_tag, role))
   if (file.exists(f)) return(f)
   inf <- rast(file.path(d$inf, sprintf("infected_%d.tif", yr)))[[wk_run]]
   keep <- NULL
@@ -176,10 +206,10 @@ reference_file <- function(yr, role) {
 }
 
 # ---- starting infestation (week 14) -------------------------------------------------
-trap_start <- function(obs_year, weeks, sim_year) {
+trap_start <- function(obs_year, weeks, sim_year, combine = "max") {
   src <- zone_source_cells(paths$traps, tmpl, 2, years = obs_year)
   starting_infection(rast(file.path(d$inf, sprintf("infected_%d.tif", obs_year))), weeks,
-                     tmpl, NULL, src, host = rast(host_file(sim_year)))
+                     tmpl, NULL, src, host = rast(host_file(sim_year)), combine = combine)
 }
 fltx_region <- local({
   r <- NULL
@@ -195,13 +225,14 @@ fltx_region <- local({
   }
 })
 start_file <- function(yr) {
-  f <- file.path(d$seed, sprintf("start_%s_%d_w%02d.tif", scenario, yr, seed$start_week))
+  f <- file.path(d$seed, sprintf("start_%s_%d_w%02d%s.tif", scenario, yr, seed$start_week,
+                                   if (scenario == "fltx") "" else spring_tag))
   if (file.exists(f)) return(f)
   host <- rast(host_file(yr))
   st <- switch(scenario,
-    spring = trap_start(yr, seed$spring_weeks, yr),
+    spring = trap_start(yr, seed$spring_weeks, yr, seed$spring_combine),
     fallspring = max(trap_start(yr - 1, seed$fall_weeks, yr),
-                     trap_start(yr, seed$spring_weeks, yr)),
+                     trap_start(yr, seed$spring_weeks, yr, seed$spring_combine)),
     fltx = {
       h <- ifel(is.na(host), 0, host)
       mask(ifel(fltx_region() == 1 & h > 0, clamp(round(h * seed$fltx_fraction), lower = 1), 0),
