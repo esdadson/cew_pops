@@ -24,6 +24,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 mkdir -p logs
+source scripts/hpc/check_env.sh     # fail now, not after the queue, if PoPS is missing
 prep=$(sbatch --parsable --export=ALL scripts/hpc/seeding_prep.slurm)
 main=$(sbatch --parsable --export=ALL --dependency=afterok:${prep} scripts/hpc/seeding.slurm)
 echo "submitted prep job ${prep} and scenario array ${main} (runs after ${prep} succeeds)"

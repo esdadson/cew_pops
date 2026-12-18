@@ -28,6 +28,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 mkdir -p logs
+source scripts/hpc/check_env.sh     # fail now, not after the queue, if PoPS is missing
 
 PILOT=${PILOT:-0}
 if [ "$PILOT" = "1" ]; then
