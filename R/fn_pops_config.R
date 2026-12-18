@@ -53,7 +53,8 @@ rel <- function(f, root) {
 #' @param role "calibrate" or "validate".
 #' @param files named list of absolute paths: start, host, total_pop, temp_coef,
 #'   mask, infected, pest_host, competency, and either (prior_means, prior_cov) for
-#'   calibration or (param_means, param_cov) for validation.
+#'   calibration or (param_means, param_cov) for validation; optional `treatment`
+#'   (treated share of each cell) turns management on.
 #' @param n_obs observed cell-weeks in this year's reference raster.
 #' @param prior_n prior number of observations (0 = uninformative).
 pops_config <- function(year, role = c("calibrate", "validate"), files, out_dir,
@@ -108,8 +109,15 @@ pops_config <- function(year, role = c("calibrate", "validate"), files, out_dir,
     precipitation_coefficient_sd_file = "",
     weather_type = "deterministic",
     mortality_frequency = s$mortality_frequency %||% "year", mortality_frequency_n = 1,
-    use_treatment = FALSE, treatments_file = "", treatment_dates = list(format(start)),
-    treatment_method = "ratio", pesticide_durations = list(0), pesticide_efficacy = 0,
+    # treatment (files$treatment = treated share of each cell, 0-1): applied on the
+    # start date and lasting the whole run; rpops multiplies the map by
+    # pesticide_efficacy when the duration is > 0 (see config/pops_settings.R)
+    use_treatment = !is.null(files$treatment),
+    treatments_file = if (is.null(files$treatment)) "" else rel(files$treatment, root),
+    treatment_dates = list(format(start)),
+    treatment_method = s$treatment_method %||% "ratio",
+    pesticide_durations = list(if (is.null(files$treatment)) 0 else as.integer(7 * n_weeks - 1)),
+    pesticide_efficacy = if (is.null(files$treatment)) 0 else s$treatment_efficacy,
     use_quarantine = FALSE, quarantine_areas_file = "", quarantine_directions = "",
     natural_kernel_type = s$natural_kernel_type, natural_dir = s$natural_dir,
     anthropogenic_kernel_type = s$anthropogenic_kernel_type,

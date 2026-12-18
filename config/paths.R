@@ -39,3 +39,7 @@ paths$occurrence  <- file.path(paths$out, "pops_inputs", "occurrence")   # cew_<
 paths$host        <- file.path(paths$out, "pops_inputs", "host")         # host_<year>.tif
 paths$coefficient <- file.path(paths$out, "pops_inputs", "coefficient")  # temp_coef_<year>.tif
 paths$pops_out    <- file.path(paths$out, "pops_outputs")
+
+# Optional: a file that changes `paths` (e.g. to run the full pipeline on the 5 km
+# test inputs). Everything PoPS reads must stay under paths$out (rpops input_path).
+if (nzchar(Sys.getenv("CEW_PATHS_FILE"))) source(Sys.getenv("CEW_PATHS_FILE"))

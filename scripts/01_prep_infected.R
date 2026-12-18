@@ -1,57 +1,68 @@
-# Occurrence (cew_<year>.tif) + host (all_hosts_<year>.tif) -> PoPS inputs per year:
-#   infected/infected_<year>.tif   52 weekly layers of infested host units (NA = no trap)
-#   infected/start_<year>_<method>.tif   starting infestation
-#   infected/n_observations.csv    observed cell-weeks per year (rpops number_of_observations)
-# Needs 01_prep_traps.R and 01_prep_hosts.R to have run.
+# Occurrence + host + temperature -> PoPS inputs for the full 1 km runs
+#
+# Per year (see R/fn_full_run.R for the layout):
+#   infected/infected_<yr>.tif     52 weekly infested host units (NA = no trap):
+#                                  round(host * occurrence / 100), >= 1 if moths caught
+#   run/<tag>/start_<yr>.tif       starting infestation at start_week: southern-zone
+#                                  trap cells, weekly units over spring_weeks added
+#                                  up and capped at host
+#   run/<tag>/temp_coef_<yr>.tif   run weeks, DD / temp_ref_dd per day, capped at 1
+#   run/<tag>/reference_<yr>_calibrate.tif / _validate.tif   run weeks, scored weeks
+#   run/<tag>/treatment_<yr>.tif   1 in every cell with host
+#   run/<tag>/inputs_summary.csv
+# and host/total_populations.tif (100 inside the domain).
+# Needs 01_prep_traps.R, 01_prep_hosts.R and 01_prep_temperature.R for every year.
+#
+# Usage: Rscript scripts/01_prep_infected.R              every year the run needs
+#        Rscript scripts/01_prep_infected.R 2008 2009    only these years
 
-suppressPackageStartupMessages(library(terra))
+suppressPackageStartupMessages({ library(terra); library(data.table) })
 source("config/paths.R"); source("config/pops_settings.R")
-source("R/fn_grid.R"); source("R/fn_pops_inputs.R")
+source("R/fn_grid.R"); source("R/fn_pops_inputs.R"); source("R/fn_temperature_coefficient.R")
+source("R/fn_full_run.R")
+args <- commandArgs(trailingOnly = TRUE)
+# Hazel AUP: no analysis on login nodes. On Linux, refuse to run outside a Slurm job.
+if (Sys.info()[["sysname"]] == "Linux" && !nzchar(Sys.getenv("SLURM_JOB_ID")))
+  stop("Run this through sbatch (scripts/hpc/submit_full.sh), never on a Hazel login node.")
+terraOptions(progress = 0, memfrac = 0.6)
 
 s <- pops_settings
-years <- sort(unique(c(s$cal_years, s$cal_years + 1)))
-if (s$start_method == "previous_fall") years <- sort(unique(c(min(years) - 1, years)))
-host_years <- as.integer(sub("all_hosts_(\\d{4})\\.tif", "\\1",
-                  list.files(paths$host, "^all_hosts_\\d{4}\\.tif$")))
-inf_dir <- file.path(paths$out, "pops_inputs", "infected")
-dir.create(inf_dir, recursive = TRUE, showWarnings = FALSE)
+years <- if (length(args)) as.integer(args) else
+  intersect(sort(unique(c(s$cal_years, s$cal_years + 1))), 2008:s$last_data_year)
+d <- full_dirs(s)
+dir.create(d$inf, recursive = TRUE, showWarnings = FALSE)
+dir.create(d$run, recursive = TRUE, showWarnings = FALSE)
 tmpl <- rast(paths$template)
+t0 <- Sys.time()
+elapsed <- function() sprintf("[%5.1f min]", as.numeric(difftime(Sys.time(), t0, units = "mins")))
+message("inputs for ", paste(range(years), collapse = "-"), " in ", d$run)
 
-infected_file <- function(yr) file.path(inf_dir, sprintf("infected_%d.tif", yr))
+need <- unlist(lapply(years, function(yr) c(
+  file.path(d$occ, sprintf("cew_%d.tif", yr)), file.path(d$host, sprintf("all_hosts_%d.tif", yr)),
+  file.path(d$coef, sprintf("temp_coef_%d.tif", yr)))))
+if (any(!file.exists(need)))
+  stop("missing inputs (01_prep_traps.R, 01_prep_hosts.R, 01_prep_temperature.R):\n  ",
+       paste(need[!file.exists(need)], collapse = "\n  "))
 
-n_obs <- data.frame()
+f_tp <- file.path(d$host, "total_populations.tif")
+if (!file.exists(f_tp))
+  writeRaster(tmpl * 100, f_tp, datatype = "INT1U", NAflag = 255, gdal = "COMPRESS=DEFLATE")
+
+rows <- list()
 for (yr in years) {
-  occ  <- rast(file.path(paths$occurrence, sprintf("cew_%d.tif", yr)))
-  # closest available host year (CDL starts in 2008, so 2007 uses 2008)
-  hy <- host_years[which.min(abs(host_years - yr))]
-  host <- rast(file.path(paths$host, sprintf("all_hosts_%d.tif", hy)))
-  inf  <- infected_from_occurrence(occ, host, min_one = s$min_one_infected_if_caught)
-  write_weekly_stack(function(i) inf[[i]], 52, names(occ), infected_file(yr))
-  n_obs <- rbind(n_obs, data.frame(
-    year = yr, observed_cell_weeks = n_observations(inf),
-    infested_cell_weeks = sum(global(inf > 0, "sum", na.rm = TRUE)[[1]], na.rm = TRUE),
-    # trap cell-weeks with moths caught but 0 infested units (little or no host in the cell)
-    lost_catches = sum(global(occ > 0 & inf == 0, "sum", na.rm = TRUE)[[1]], na.rm = TRUE)))
-  message(yr, ": ", tail(n_obs$observed_cell_weeks, 1), " observed cell-weeks")
+  f_inf <- file.path(d$inf, sprintf("infected_%d.tif", yr))
+  if (!file.exists(f_inf)) {
+    occ <- rast(file.path(d$occ, sprintf("cew_%d.tif", yr)))
+    host <- rast(file.path(d$host, sprintf("all_hosts_%d.tif", yr)))
+    inf <- infected_from_occurrence(occ, host, min_one = s$min_one_infected_if_caught)
+    write_weekly_stack(function(i) inf[[i]], 52, names(occ), f_inf)
+  }
+  rows[[length(rows) + 1]] <- r <- build_run_inputs(yr, s, tmpl)
+  message(elapsed(), " ", yr, ": start ", r$start_cells, " cells, ", r$start_units,
+          " units; scored cell-weeks: calibration ", r$cal_cell_weeks, ", validation ",
+          r$val_cell_weeks)
 }
-write.csv(n_obs, file.path(inf_dir, "n_observations.csv"), row.names = FALSE)
-
-# starting infestation: only cells with traps in the source zones (southern range)
-# (zone as recorded in the year of the seeding catches; zones vary by year)
-for (yr in intersect(years, c(s$cal_years, s$cal_years + 1))) {
-  seed_year <- if (s$start_method == "previous_fall") yr - 1 else yr
-  src <- if (is.null(s$start_zones)) NULL else
-    zone_source_cells(paths$traps, tmpl, s$start_zones, years = seed_year)
-  host_yr <- rast(file.path(paths$host, sprintf("all_hosts_%d.tif",
-                                                host_years[which.min(abs(host_years - yr))])))
-  st <- switch(s$start_method,
-    early_season  = starting_infection(rast(infected_file(yr)), s$start_weeks_early, tmpl,
-                                       s$start_max_lat, src, host = host_yr),
-    previous_fall = if (file.exists(infected_file(yr - 1)))
-      starting_infection(rast(infected_file(yr - 1)), s$start_weeks_fall, tmpl,
-                         s$start_max_lat, src, host = host_yr))
-  if (is.null(st)) { message("no start for ", yr); next }
-  message("start ", yr, ": ", global(st > 0, "sum", na.rm = TRUE)[[1]], " source cells")
-  writeRaster(st, file.path(inf_dir, sprintf("start_%d_%s.tif", yr, s$start_method)),
-              datatype = "INT1U", NAflag = 255, gdal = "COMPRESS=DEFLATE", overwrite = TRUE)
-}
+f_sum <- file.path(d$run, "inputs_summary.csv")
+old <- if (file.exists(f_sum)) fread(f_sum)[!year %in% years] else NULL
+fwrite(rbind(old, rbindlist(rows))[order(year)], f_sum)
+message(elapsed(), " done: ", f_sum)

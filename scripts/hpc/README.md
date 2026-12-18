@@ -67,3 +67,51 @@ sacct -u $USER -S today --format=JobName%20,JobID%16,State,Elapsed,MaxRSS
 ```
 Results: `.../pops_test/east_5km/pops_outputs/seeding/<label>/<scenario>/`,
 readable from the laptop under `Z:/`.
+
+# Full 1 km runs, 2008-2021
+
+Calibrate each year 2008-2021 on 1 km and forecast the next year (2009-2021),
+each year's posterior the next year's prior. Settings live in
+`config/pops_settings.R`: runs from week 20 (mid-May) to week 41, spring start
+from southern-zone trap catches 1 Jan - mid-May in cells with host, latency 2,
+mortality 0.5 a week after 3 weeks, temperature coefficient DD / 10 capped at 1,
+northward kernels with calibrated kappas, a treatment of every host cell at
+60 % efficacy for the whole run, ABC 100 x 7 on "mcc and RMSE" at transitional
+and northern traps in weeks 20-40, and 50 forecast runs.
+
+## 1. Push the code [laptop], pull it [Hazel]
+```bash
+git push                              # [laptop]
+cd ~/cew_pops && git pull             # [Hazel login node]
+```
+The conda environment from step 3 above already has every package needed.
+
+## 2. Pilot [Hazel login node]
+Builds the 1 km inputs for 2008-2009, calibrates 2008 with ABC 10 x 2 and
+forecasts 2009 with 4 runs, to measure time and memory at 1 km:
+```bash
+PILOT=1 bash scripts/hpc/submit_full.sh
+squeue -u $USER
+```
+When it ends:
+```bash
+seff <jobid>                                      # each job: Memory Utilized, wall time
+tail -60 logs/cew_cal_2008_<jobid>.log
+sacct -u $USER -S today --format=JobName%20,JobID%16,State,Elapsed,MaxRSS
+```
+From the pilot, set the resource block in `scripts/hpc/submit_full.sh`
+(about 1.5 x measured memory, and time scaled from the pilot's simulations per
+hour to 100 x 7 accepted parameter sets) and, if needed, a smaller
+`CEW_GENERATION_SIZE`. A calibration year must fit in 4 days on QOS normal
+(10 with `CAL_QOS=long`).
+
+## 3. Full run [Hazel login node]
+```bash
+bash scripts/hpc/submit_full.sh      # builds the 2010-2021 inputs first; years built by the pilot are skipped
+```
+`submit_full.sh` builds missing inputs (hosts and temperature as one array task
+per year, then one inputs job), then submits one calibration job per year, each
+waiting for the year before, and one forecast job per year after its
+calibration. Rerunning it skips years whose results exist. Results:
+`/rs1/.../corn_earworm/pops_outputs/<label>/` (`Z:/` on Windows), with every
+forecast year's scores in `validation/validation_by_group_all.csv`.

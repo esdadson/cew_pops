@@ -78,6 +78,12 @@ s[c("generation_size", "number_of_generations", "validation_iterations", "number
          "natural_dir", "anthropogenic_dir")]
 if (test$estimate_kappa) s$params_to_estimate[5:6] <- TRUE   # natural, anthropogenic kappa
 s$keep_ensembles <- FALSE; s$keep_raw_runs <- FALSE
+# this test starts on 1 Jan with 52 weekly layers, the old model structure and no
+# treatment (the shared settings now describe the mid-May full runs)
+s$start_week <- NULL; s$n_weeks <- NULL; s$use_treatment <- FALSE
+s$latency_period <- 6; s$mortality_time_lag <- 4; s$success_metric <- "mcc"
+s$natural_dir <- test$natural_dir; s$anthropogenic_dir <- test$anthropogenic_dir
+s$params_to_estimate <- c(TRUE, TRUE, TRUE, TRUE, test$estimate_kappa, test$estimate_kappa)
 
 root <- normalizePath(Sys.getenv("CEW_TEST_DIR", file.path(paths$out, "pops_test", test$folder)),
                       winslash = "/", mustWork = FALSE)
